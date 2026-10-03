@@ -1,0 +1,15 @@
+# Build outputs
+/build/
+/dist/
+
+# Vendored upstream binaries (ClamAV ~900MB extracted, YARA) — fetched by
+# third_party/fetch.sh, never committed.
+/third_party/
+
+# Local test artefacts
+*.qtn
+rules.yarc
+
+# Go
+*.test
+*.out
