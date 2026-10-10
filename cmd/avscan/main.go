@@ -455,6 +455,7 @@ func cmdMonitor(args []string) int {
 func cmdUpdateDB(args []string) int {
 	fs := flag.NewFlagSet("update-db", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "path to config file")
+	timeout := fs.Duration("timeout", 15*time.Minute, "give up if freshclam has not finished by then")
 	fs.Parse(args)
 
 	cfg, err := loadConfig(*cfgPath)
@@ -471,10 +472,19 @@ func cmdUpdateDB(args []string) int {
 		fmt.Fprintf(os.Stderr, "update-db: %v\n", err)
 		return 2
 	}
-	cmd := exec.Command(bin, "--datadir="+cfg.ClamAV.DatabaseDir, "--verbose")
+	// freshclam has been seen to stall mid-download for good (0 bytes, no
+	// timeout firing) when run by the installer, which then never finished.
+	// Bound it; the freshclam service retries within two hours anyway.
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--datadir="+cfg.ClamAV.DatabaseDir, "--verbose")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "update-db: %v\n", err)
+		if ctx.Err() == context.DeadlineExceeded {
+			fmt.Fprintf(os.Stderr, "update-db: freshclam did not finish within %s; stopped it\n", *timeout)
+		} else {
+			fmt.Fprintf(os.Stderr, "update-db: %v\n", err)
+		}
 		return 2
 	}
 

@@ -55,7 +55,7 @@ Read this before trusting it.
 
 ## Install
 
-1. Copy `build/dist/AVSuite-0.1.0-setup.exe` to the Windows machine.
+1. Copy `build/dist/AVSuite-0.1.2-setup.exe` to the Windows machine.
 2. Right-click → Run as administrator (SmartScreen: More info → Run anyway).
 3. Choose components. Leave **Signatures** ticked — without the ~250 MB
    download, ClamAV finds nothing until the first scheduled update.
@@ -175,7 +175,7 @@ normalisation. Removed.
 ## Building
 
 ```bash
-./build/build-windows.sh        # -> build/dist/AVSuite-0.1.0-setup.exe
+./build/build-windows.sh        # -> build/dist/AVSuite-0.1.2-setup.exe
 go test ./...                   # unit tests
 ```
 

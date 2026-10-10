@@ -13,7 +13,7 @@
 !include "x64.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.1.2"
 !endif
 !ifndef STAGE
   !define STAGE "..\build\stage"
@@ -36,7 +36,7 @@ SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "0.1.0.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName"     "${APPNAME}"
 VIAddVersionKey "FileDescription" "${APPNAME} antivirus installer"
 VIAddVersionKey "FileVersion"     "${VERSION}"
@@ -83,14 +83,14 @@ Function .onInit
   SetShellVarContext all
 
   ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "AVSuite requires 64-bit Windows."
+    MessageBox MB_OK|MB_ICONSTOP "AVSuite requires 64-bit Windows." /SD IDOK
     Abort
   ${EndIf}
 
   ; Refuse to install over a running copy; the binaries would be locked.
   FindWindow $0 "AVSuiteTrayWindowClass" ""
   ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "AVSuite is running. Close it from the tray and run setup again."
+    MessageBox MB_OK|MB_ICONSTOP "AVSuite is running. Close it from the tray and run setup again." /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
@@ -132,7 +132,7 @@ Section "Signatures" SEC_SIGNATURES
   Pop $0
   ${If} $0 != 0
     MessageBox MB_OK|MB_ICONEXCLAMATION \
-      "The signature download did not complete.$\r$\n$\r$\nRun 'avscan update-db' from an elevated prompt, or wait for the freshclam service to fetch them within two hours."
+      "The signature download did not complete.$\r$\n$\r$\nRun 'avscan update-db' from an elevated prompt, or wait for the freshclam service to fetch them within two hours." /SD IDOK
   ${EndIf}
 SectionEnd
 
@@ -142,7 +142,7 @@ Section "ClamAV services" SEC_SERVICES
   Pop $0
   ${If} $0 != 0
     MessageBox MB_OK|MB_ICONEXCLAMATION \
-      "The ClamAV services could not be started.$\r$\n$\r$\nOn-demand scanning still works, but real-time protection will fall back to the much slower clamscan path. Check with: sc query clamd"
+      "The ClamAV services could not be started.$\r$\n$\r$\nOn-demand scanning still works, but real-time protection will fall back to the much slower clamscan path. Check with: sc query clamd" /SD IDOK
   ${Else}
     DetailPrint "Waiting for clamd to answer..."
     nsExec::ExecToLog '"$INSTDIR\avsetup.exe" verify'
@@ -261,9 +261,10 @@ Section "Uninstall"
   ; The quarantine and signature database are deliberately left behind. A
   ; quarantine holds the only copy of files the user may still want, and
   ; deleting it silently during an uninstall would be indefensible.
+  ; A silent uninstall (/S) keeps them: the safe answer needs no one present.
   MessageBox MB_YESNO|MB_ICONQUESTION \
     "Keep the signature database and quarantine?$\r$\n$\r$\nYes: keep them (recommended - the quarantine may hold files you want back)$\r$\nNo: delete $APPDATA\AVSuite and everything in it" \
-    IDYES keep_data
+    /SD IDYES IDYES keep_data
   RMDir /r "$APPDATA\AVSuite"
   Goto done
 keep_data:

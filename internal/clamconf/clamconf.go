@@ -118,7 +118,9 @@ func Freshclam(o Options) (string, error) {
 
 	b.WriteString("# Tell the running daemon to reload after an update, so a new\n")
 	b.WriteString("# signature takes effect without dropping protection.\n")
-	fmt.Fprintf(&b, "NotifyClamd 127.0.0.1:%d\n", Port)
+	// NotifyClamd takes the daemon's config file (freshclam reads the
+	// address from it), not an address.
+	fmt.Fprintf(&b, "NotifyClamd %s\n", q(filepath.Join(o.ClamAVDir, "clamd.conf")))
 
 	path := filepath.Join(o.ClamAVDir, "freshclam.conf")
 	return path, writeFile(path, b.String())
