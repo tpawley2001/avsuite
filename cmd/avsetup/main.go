@@ -193,6 +193,11 @@ func installService(name, exe string) error {
 			return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 		}
 	}
+	// --install-service registers an on-demand service, which would leave
+	// protection off after every reboot.
+	if out, err := exec.Command("sc", "config", name, "start=", "auto").CombinedOutput(); err != nil {
+		return fmt.Errorf("sc config %s start= auto: %v: %s", name, err, strings.TrimSpace(string(out)))
+	}
 	start := exec.Command("net", "start", name)
 	if out, err := start.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
