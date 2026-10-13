@@ -60,8 +60,9 @@ Read this before trusting it.
 
 ## Install
 
-1. Copy `build/dist/AVSuite-<version>-setup.exe` to the Windows machine (or
-   download it from the update channel, see [Updates](#updates)).
+1. Download `AVSuite-<version>-setup.exe` from the
+   [latest release](https://github.com/tpawley2001/avsuite/releases/latest)
+   (or build it yourself, see [Building](#building)).
 2. Right-click → Run as administrator (SmartScreen: More info → Run anyway).
 3. Choose components. Leave **Signatures** ticked — without the ~250 MB
    download, ClamAV finds nothing until the first scheduled update.
@@ -187,9 +188,13 @@ one, so an old signed manifest cannot be replayed to force a downgrade. A
 tampered manifest shows "release manifest signature is not valid" in
 Settings → Updates and nothing is downloaded.
 
-**Channels** are baked into `avupdate.exe` from `build/update.env` (kept out of
-git), fastest first: for example a LAN address, a VPN address, then a
-public mount on an unguessable path for machines outside the network.
+**Channels.** By default the updater reads this project's
+[GitHub Releases](https://github.com/tpawley2001/avsuite/releases): every
+release carries `manifest.json`, `manifest.json.sig` and the installer as
+assets, and `releases/latest/download/` always points at the newest. A
+private build can bake in its own channels instead, fastest first, from
+`UPDATE_CHANNELS` in `build/update.env` (kept out of git), for example a LAN
+address, a VPN address, then a public mount for machines outside the network.
 `update.channels` in `config.yaml` overrides them, which is how a test box
 is pointed at a staging channel. Signatures are checked the same way
 whichever channel answers.
@@ -211,13 +216,20 @@ avupdate status                 the service's last status (JSON)
 ### Publishing a release
 
 ```bash
-tools/publish.sh 0.3.3 "One or two sentences users will see in Settings → Updates"
+tools/publish.sh 0.3.5 "One or two sentences users will see in Settings → Updates"
 ```
+
+`build/update.env` sets `AVSUITE_RELEASE_KEY` (the private key's path) and
+`UPDATE_CHANNELS`.
 
 It refuses a version that is not newer than the one published, runs the
 tests, builds the installer, signs the manifest and publishes to
 `/var/www/html/avsuite/` (installer first, manifest last), keeping the
-previous installer for clients mid-download. For a dry run against a test
+previous installer for clients mid-download. It then builds the public
+installer (`PUBLIC=1`, GitHub as its only channel), signs it, pushes, tags
+`v<version>` and creates the GitHub release with the installer and its
+manifest attached (`GITHUB_RELEASE=0` skips this; staging publishes skip it
+by default). For a dry run against a test
 box, publish to a staging channel with
 `AVSUITE_CHANNEL=/var/www/html/avsuite-staging tools/publish.sh ...` and set
 that box's `update.channels`.
@@ -423,13 +435,14 @@ Bugs this round found:
 ## Building
 
 ```bash
-./build/build-windows.sh        # -> build/dist/AVSuite-0.2.0-setup.exe
-go test ./...                   # unit tests
+./third_party/fetch.sh                      # ClamAV + YARA, signature-checked
+VERSION=0.3.5 ./build/build-windows.sh      # -> build/dist/AVSuite-0.3.5-setup.exe
+go test ./...                               # unit tests
 ```
 
-Requires Go, Python 3 (icon generation) and `makensis`. The `third_party/`
-tree holds the official ClamAV 1.5.4 and YARA 4.5.5 Windows binaries. Each
-exe gets its icon, version info and manifest from
+Requires Go, Python 3 (icon generation), `makensis`, `gpg`, `curl`, `unzip`
+and `rsync`. `fetch.sh` fills the `third_party/` tree (kept out of git) with
+the official ClamAV 1.5.4 and YARA 4.5.5 Windows binaries. Each exe gets its icon, version info and manifest from
 [go-winres](https://github.com/tc-hib/go-winres), which is pure Go and is
 fetched by `go run` on first build.
 

@@ -30,10 +30,12 @@ import (
 )
 
 // Stamped at build time via -ldflags "-X main.version=... -X main.channels=...".
-// channels is a |-separated list of release channel URLs, fastest first.
+// channels is a |-separated list of release channel URLs, fastest first; the
+// default is this project's GitHub Releases, where every release carries
+// manifest.json, manifest.json.sig and the installer as assets.
 var (
 	version  = "0.3.0"
-	channels = ""
+	channels = "https://github.com/tpawley2001/avsuite/releases/latest/download/"
 )
 
 const serviceName = "AVSuiteUpdate"

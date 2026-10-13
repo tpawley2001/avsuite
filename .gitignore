@@ -1,10 +1,13 @@
-# Build outputs
-/build/
+# Build outputs (build-windows.sh is the only tracked file in build/)
+/build/*
+!/build/build-windows.sh
 /dist/
 
 # Vendored upstream binaries (ClamAV ~900MB extracted, YARA) — fetched by
 # third_party/fetch.sh, never committed.
-/third_party/
+/third_party/*
+!/third_party/fetch.sh
+!/third_party/talos-pubkey.asc
 
 # Local test artefacts
 *.qtn
