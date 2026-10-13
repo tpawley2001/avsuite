@@ -13,3 +13,8 @@ Both need a user logged on at the console.
 
 `windowshot.ps1` captures only AVSuite's dashboard window via `PrintWindow`,
 never the whole screen: the test box's desktop may be in use by a person.
+
+Test boxes: `the test box` first; the backup test box (`backup test box`, PowerShell as
+its SSH shell) when the test box is in use. On the recorder the Blue Iris folders are
+excluded, and full scans are off limits (its data drives are full USB
+enclosures).
