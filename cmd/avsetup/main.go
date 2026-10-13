@@ -183,6 +183,22 @@ func installService(name, exe string) error {
 	if _, err := os.Stat(exe); err != nil {
 		return fmt.Errorf("binary not found at %s", exe)
 	}
+	// On an upgrade the service already exists. ClamAV's --install-service
+	// must not be run then: it deletes the existing service before
+	// re-creating it, the delete only *marks* a running service for removal,
+	// the re-create fails, and the service then vanishes at the next reboot.
+	// Leave an existing service in place, and repair one already left marked
+	// for deletion by an earlier upgrade.
+	switch st, err := serviceState(name); {
+	case err != nil:
+		return err
+	case st == svcHealthy:
+		return ensureAutoStart(name)
+	case st == svcMarkedForDeletion:
+		if err := waitDeleted(name, 60*time.Second); err != nil {
+			return err
+		}
+	}
 	// ClamAV's Windows build registers itself with the SCM. Running from the
 	// binary's own directory matters: that is where it looks for its .conf.
 	cmd := exec.Command(exe, "--install-service")

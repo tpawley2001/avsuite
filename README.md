@@ -393,7 +393,17 @@ Bugs this round found:
    old `avscan monitor`, now the app) would silently drop entries the
    scheduled scan had added, stranding their blobs with no way to restore
    them. Every write now re-reads the manifest first.
-4. **Changing a setting left real-time protection blind for ~30s.** Restarting
+4. **Every upgrade doomed the ClamAV services.** `avsetup install-service` ran
+   ClamAV's own `--install-service` again on an upgrade. When the service
+   exists, ClamAV deletes it and re-creates it; the delete only marks a
+   running service for removal, the re-create fails, and the output
+   ("already exists") was being treated as harmless. The services kept running
+   but showed as *Disabled* and would have disappeared at the next reboot,
+   taking signature scanning with them. Fixed in 0.3.3: an existing service is
+   left in place (set to automatic and started), and one already marked for
+   deletion is stopped, allowed to disappear, and registered fresh, so the
+   0.3.3 update repairs machines that earlier upgrades broke.
+5. **Changing a setting left real-time protection blind for ~30s.** Restarting
    the monitor re-registers one watch per directory (3,400+ on a normal
    profile). Settings changes are now applied to the running monitor; only a
    change to the watched folders restarts it, and the status reads
