@@ -77,7 +77,7 @@ LangString DESC_Engine     ${LANG_ENGLISH} "Scanner, ClamAV engine and YARA rule
 LangString DESC_Signatures ${LANG_ENGLISH} "Download the ClamAV signature database now (about 250 MB). Without it, signature scanning finds nothing until the first scheduled update."
 LangString DESC_Monitor    ${LANG_ENGLISH} "Start AVSuite in the notification area at logon, with real-time protection watching Downloads, Desktop, Documents and Temp."
 LangString DESC_Context    ${LANG_ENGLISH} "Add 'Scan with AVSuite' to the right-click menu for files, folders and drives."
-LangString DESC_Scheduled  ${LANG_ENGLISH} "Run a full scan of your user profile once a week."
+LangString DESC_Scheduled  ${LANG_ENGLISH} "Scan every user profile once a week, in the background."
 LangString DESC_Updates    ${LANG_ENGLISH} "Install new AVSuite releases automatically. Only releases signed by the AVSuite release key are installed."
 
 ; ------------------------------------------------------------------ init ----
@@ -214,7 +214,10 @@ SectionEnd
 
 Section "Weekly scheduled scan" SEC_SCHEDULED
   DetailPrint "Registering the weekly scan task..."
-  nsExec::ExecToLog 'schtasks /Create /F /TN "AVSuite Weekly Scan" /SC WEEKLY /D SUN /ST 20:00 /RL HIGHEST /TR "\"$INSTDIR\avscan.exe\" scan --source scheduled \"%USERPROFILE%\""'
+  ; As SYSTEM, over every profile: it runs in session 0, so no console window
+  ; pops up on anyone's desktop, and it covers all users, not only the one
+  ; who ran setup. /F replaces the per-user task earlier versions created.
+  nsExec::ExecToLog 'schtasks /Create /F /TN "AVSuite Weekly Scan" /SC WEEKLY /D SUN /ST 20:00 /RU SYSTEM /RL HIGHEST /TR "\"$INSTDIR\avscan.exe\" scan --source scheduled %SystemDrive%\Users"'
   Pop $0
 SectionEnd
 

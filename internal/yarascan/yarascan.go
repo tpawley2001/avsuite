@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"avsuite/internal/procattr"
 )
 
 // ErrNotConfigured means the YARA binary or rules were not found.
@@ -155,6 +157,7 @@ func (s *Scanner) Validate() error {
 	args := append(s.baseArgs(), files...)
 	args = append(args, probe.Name())
 	cmd := exec.CommandContext(ctx, s.Binary, args...)
+	procattr.HideConsole(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("yara rejected the rule set: %s", firstLine(string(out), err))
@@ -198,6 +201,7 @@ func (s *Scanner) Scan(target string) ([]Match, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, s.Binary, args...)
+	procattr.HideConsole(cmd)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
@@ -294,6 +298,7 @@ func (s *Scanner) Compile(rulesDir, outFile string) error {
 	}
 	args := append(append([]string{}, files...), outFile)
 	cmd := exec.CommandContext(ctx, s.Compiler, args...)
+	procattr.HideConsole(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("yarac: %s", firstLine(string(out), err))
 	}

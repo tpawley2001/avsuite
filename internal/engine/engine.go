@@ -26,6 +26,7 @@ import (
 	"avsuite/internal/hashutil"
 	"avsuite/internal/logx"
 	"avsuite/internal/pescan"
+	"avsuite/internal/procattr"
 	"avsuite/internal/yarascan"
 )
 
@@ -366,6 +367,7 @@ func (e *Engine) scanClamscanFallback(ctx context.Context, path string, res *Fil
 	cctx, cancel := context.WithTimeout(ctx, e.cfg.ClamTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, args...)
+	procattr.HideConsole(cmd)
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err == nil {

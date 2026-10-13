@@ -70,7 +70,7 @@ Read this before trusting it.
 
 The installer registers `clamd` and `freshclam` as real Windows services
 (ClamAV's own `--install-service`), starts the desktop app at logon for every
-user (`HKLM\...\Run`), installs a weekly scheduled scan, and adds a
+user (`HKLM\...\Run`), installs a weekly scheduled scan of every profile (as SYSTEM, so no window), and adds a
 **Scan with AVSuite** Explorer context-menu entry for files, folders and
 drives.
 
@@ -403,7 +403,15 @@ Bugs this round found:
    left in place (set to automatic and started), and one already marked for
    deletion is stopped, allowed to disappear, and registered fresh, so the
    0.3.3 update repairs machines that earlier upgrades broke.
-5. **Changing a setting left real-time protection blind for ~30s.** Restarting
+5. **Terminal windows flashed up on the desktop.** The desktop app has no
+   console, so every console helper it started got a fresh window, and
+   real-time protection runs `yara.exe` once per changed file: each change in
+   Temp or Downloads flashed a terminal. Fixed in 0.3.4: every helper is
+   started with `CREATE_NO_WINDOW` (`internal/procattr`), and a test fails if
+   code the app links in starts a process without it. The weekly scan, which
+   opened a console in the installing user's session every Sunday, now runs
+   as SYSTEM over every profile, out of sight.
+6. **Changing a setting left real-time protection blind for ~30s.** Restarting
    the monitor re-registers one watch per directory (3,400+ on a normal
    profile). Settings changes are now applied to the running monitor; only a
    change to the watched folders restarts it, and the status reads

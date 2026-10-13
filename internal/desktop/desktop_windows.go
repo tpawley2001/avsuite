@@ -14,15 +14,12 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"avsuite/internal/procattr"
 )
 
-const createNoWindow = 0x08000000
-
-// Hide stops cmd from opening a console window. avsuite.exe is a GUI-subsystem
-// program, so every console child it starts would otherwise flash one.
-func Hide(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
-}
+// Hide stops cmd from opening a console window; see procattr.
+func Hide(cmd *exec.Cmd) { procattr.HideConsole(cmd) }
 
 // Lock is a held single-instance lock.
 type Lock struct{ h windows.Handle }
