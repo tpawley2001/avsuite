@@ -172,13 +172,14 @@ in at once, it reads the release channel. When it finds a newer release it:
    restarts the app as the user in each session that had it, and records
    "AVSuite updated to X" in History.
 
-On the test box this takes about 20 seconds from check to the app being back.
+On a test box this takes about 20 seconds from check to the app being back.
 
 **Trust.** The service runs installers as SYSTEM, so everything rests on the
 release signature: `manifest.json` must carry a valid ed25519 signature
 (`manifest.json.sig`) from the release key, whose public half is compiled into
-`internal/update`. The private key lives only on the build host
-(`$AVSUITE_RELEASE_KEY`). Whoever controls the server, DNS
+`internal/update`. The private key lives only on the build host,
+outside the repository (`tools/publish.sh` reads its path from
+`AVSUITE_RELEASE_KEY`). Whoever controls the server, DNS
 or network can serve anything they like, and it is refused unless it is
 signed. A manifest may only name a bare installer file in its own channel,
 and a release is installed only if its version is newer than the running
@@ -187,8 +188,8 @@ tampered manifest shows "release manifest signature is not valid" in
 Settings → Updates and nothing is downloaded.
 
 **Channels** are baked into `avupdate.exe` from `build/update.env` (kept out of
-git), fastest first: LAN `http://lan-host/avsuite/`, tailnet, then a
-Tailscale Funnel mount on a secret path for machines outside the network.
+git), fastest first: for example a LAN address, a VPN address, then a
+public mount on an unguessable path for machines outside the network.
 `update.channels` in `config.yaml` overrides them, which is how a test box
 is pointed at a staging channel. Signatures are checked the same way
 whichever channel answers.
@@ -481,4 +482,4 @@ tools/               icon generator, Wine test shim, Windows GUI test helpers,
 
 ClamAV is GPL-2.0; YARA is BSD-3-Clause. Both are redistributed unmodified
 inside the installer, with their licence files included. AVSuite's own code is
-original.
+MIT-licensed (see `LICENSE`), Copyright (c) 2026 Hillyard Tech.
