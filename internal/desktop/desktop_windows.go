@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -205,4 +206,31 @@ func Alert(title, text string) {
 	m, _ := windows.UTF16PtrFromString(text)
 	const mbIconError, mbSetForeground = 0x10, 0x10000
 	procMessageBox.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), mbIconError|mbSetForeground)
+}
+
+var (
+	procFindWindow         = user32.NewProc("FindWindowW")
+	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
+	procIsWindow           = user32.NewProc("IsWindow")
+)
+
+// CloseWindowClass asks the window of the given class in this session to
+// close (WM_CLOSE) and waits up to d for it to go.
+func CloseWindowClass(class string, d time.Duration) bool {
+	c, _ := windows.UTF16PtrFromString(class)
+	h, _, _ := procFindWindow.Call(uintptr(unsafe.Pointer(c)), 0)
+	if h == 0 {
+		return true
+	}
+	const wmClose, smtoAbortIfHung = 0x0010, 0x0002
+	var res uintptr
+	procSendMessageTimeout.Call(h, wmClose, 0, 0, smtoAbortIfHung, 5000, uintptr(unsafe.Pointer(&res)))
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if ok, _, _ := procIsWindow.Call(h); ok == 0 {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
 }

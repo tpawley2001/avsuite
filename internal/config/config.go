@@ -88,6 +88,18 @@ type Config struct {
 		Dir     string `yaml:"dir"`
 		Verbose bool   `yaml:"verbose"`
 	} `yaml:"logging"`
+
+	Update struct {
+		// Enabled lets the AVSuite Update service check for new releases.
+		Enabled bool `yaml:"enabled"`
+		// AutoInstall installs a new release as soon as it is found. When
+		// false the dashboard offers it and waits for the user.
+		AutoInstall bool `yaml:"auto_install"`
+		// Channels overrides the release channels built into the updater.
+		// Every release is signature-checked whatever channel it came from.
+		Channels   []string `yaml:"channels,omitempty"`
+		CheckHours int      `yaml:"check_hours"`
+	} `yaml:"update"`
 }
 
 // Default returns a configuration pre-filled for a stock Windows install.
@@ -133,6 +145,10 @@ func Default() *Config {
 	c.Reputation.TimeoutSec = 10
 
 	c.Logging.Dir = paths.LogDir()
+
+	c.Update.Enabled = true
+	c.Update.AutoInstall = true
+	c.Update.CheckHours = 6
 	return c
 }
 
@@ -243,6 +259,9 @@ func (c *Config) normalise() {
 	c.NormaliseAction()
 	if c.Monitor.MaxFileSizeMB <= 0 {
 		c.Monitor.MaxFileSizeMB = 64
+	}
+	if c.Update.CheckHours <= 0 {
+		c.Update.CheckHours = 6
 	}
 }
 

@@ -33,7 +33,7 @@ import (
 // version is stamped at build time via -ldflags "-X main.version=...".
 // It must be a var: -X cannot override a const, and a const silently keeps
 // the placeholder value in release builds.
-var version = "0.1.0"
+var version = "0.3.0"
 
 func main() {
 	if len(os.Args) < 2 {

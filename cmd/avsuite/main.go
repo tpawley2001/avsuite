@@ -29,7 +29,7 @@ import (
 )
 
 // version is stamped at build time via -ldflags "-X main.version=...".
-var version = "0.2.0"
+var version = "0.3.0"
 
 const (
 	instanceName = "AVSuiteDesktop"
@@ -52,10 +52,15 @@ func main() {
 		view       = flag.String("view", "", "open the window on this page: overview, scan, quarantine, history, settings")
 		cfgPath    = flag.String("config", "", "path to config.yaml (default: the installed one)")
 		showVer    = flag.Bool("version", false, "print the version and exit")
+		quit       = flag.Bool("quit", false, "close the copy running in this session (used by the updater)")
 	)
 	flag.Parse()
 	if *showVer {
 		fmt.Println("avsuite", version)
+		return
+	}
+	if *quit {
+		desktop.CloseWindowClass(trayClass, 10*time.Second)
 		return
 	}
 	var scanPaths []string

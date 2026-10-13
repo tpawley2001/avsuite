@@ -60,7 +60,8 @@ Read this before trusting it.
 
 ## Install
 
-1. Copy `build/dist/AVSuite-0.2.0-setup.exe` to the Windows machine.
+1. Copy `build/dist/AVSuite-<version>-setup.exe` to the Windows machine (or
+   download it from the update channel, see [Updates](#updates)).
 2. Right-click → Run as administrator (SmartScreen: More info → Run anyway).
 3. Choose components. Leave **Signatures** ticked — without the ~250 MB
    download, ClamAV finds nothing until the first scheduled update.
@@ -72,6 +73,9 @@ The installer registers `clamd` and `freshclam` as real Windows services
 user (`HKLM\...\Run`), installs a weekly scheduled scan, and adds a
 **Scan with AVSuite** Explorer context-menu entry for files, folders and
 drives.
+
+After that, new releases install themselves: see [Updates](#updates).
+0.1.x and 0.2.x have no updater, so moving off them takes one manual install.
 
 Upgrading from 0.1.x: run the new installer over the old one. It closes the
 running copy first, replaces the old console monitor (`avscan monitor` in the
@@ -149,6 +153,78 @@ visit, can send requests to `127.0.0.1`. So:
 A second launch finds the running copy through
 `%LOCALAPPDATA%\AVSuite\instance.json` (address and secret, readable only by
 that user).
+
+---
+
+## Updates
+
+The installer registers an **AVSuite Update** service (LocalSystem, delayed
+automatic start). Every 6 hours, give or take 10% so a fleet does not check
+in at once, it reads the release channel. When it finds a newer release it:
+
+1. downloads the installer into `C:\Program Files\AVSuite\update\`, a folder
+   it gives an explicit ACL (SYSTEM and Administrators only), and checks the
+   size and SHA-256 against the manifest, then again just before running it;
+2. asks the AVSuite app in every logged-on session to close
+   (`avsuite.exe --quit`, run as that user), so tray icons go away cleanly;
+3. runs the installer silently and exits;
+4. the installer replaces everything and starts the new service last, which
+   restarts the app as the user in each session that had it, and records
+   "AVSuite updated to X" in History.
+
+On the test box this takes about 20 seconds from check to the app being back.
+
+**Trust.** The service runs installers as SYSTEM, so everything rests on the
+release signature: `manifest.json` must carry a valid ed25519 signature
+(`manifest.json.sig`) from the release key, whose public half is compiled into
+`internal/update`. The private key lives only on the build host
+(`$AVSUITE_RELEASE_KEY`). Whoever controls the server, DNS
+or network can serve anything they like, and it is refused unless it is
+signed. A manifest may only name a bare installer file in its own channel,
+and a release is installed only if its version is newer than the running
+one, so an old signed manifest cannot be replayed to force a downgrade. A
+tampered manifest shows "release manifest signature is not valid" in
+Settings → Updates and nothing is downloaded.
+
+**Channels** are baked into `avupdate.exe` from `build/update.env` (kept out of
+git), fastest first: LAN `http://lan-host/avsuite/`, tailnet, then a
+Tailscale Funnel mount on a secret path for machines outside the network.
+`update.channels` in `config.yaml` overrides them, which is how a test box
+is pointed at a staging channel. Signatures are checked the same way
+whichever channel answers.
+
+**Users' choice.** Settings → Updates shows the version, the last check and
+any release notes, and has **Check now** and **Install**. Turning off
+*Install updates automatically* makes the service announce a release in
+History and on the Overview and wait for the user to install it. Turning off
+*Check for updates automatically* stops scheduled checks; Check now still
+works. The dashboard never touches the network for this: it drops a request
+file in `C:\ProgramData\AVSuite\update\` and the service does the work.
+
+```
+avupdate check                  what the channels offer, from this machine
+avupdate trigger install        ask the service to check and install now
+avupdate status                 the service's last status (JSON)
+```
+
+### Publishing a release
+
+```bash
+tools/publish.sh 0.3.3 "One or two sentences users will see in Settings → Updates"
+```
+
+It refuses a version that is not newer than the one published, runs the
+tests, builds the installer, signs the manifest and publishes to
+`/var/www/html/avsuite/` (installer first, manifest last), keeping the
+previous installer for clients mid-download. For a dry run against a test
+box, publish to a staging channel with
+`AVSUITE_CHANNEL=/var/www/html/avsuite-staging tools/publish.sh ...` and set
+that box's `update.channels`.
+
+The release key was made with `go run ./tools/avsign keygen`. **If it is lost,
+installed copies can never be updated automatically again**, since the key
+is what they trust; keep a backup. If it leaks, publish a release built with
+a new key immediately, while the old key still works for that one update.
 
 ---
 
@@ -285,6 +361,14 @@ no script runs), quarantine and restore from the UI, settings round trip,
 pause and resume, a failing definition update, and the API's auth checks
 (no secret → 401, foreign `Host` → 421, missing `X-AVSuite` → 403).
 
+**Automatic update, verified on the same box** (0.3.0 → 0.3.1 → 0.3.2 from a
+staging channel): a manifest with one changed field was refused and nothing
+was downloaded; with auto-install on, the update ran from check to the app
+being back in ~19 s, the old app closed itself, and the new one came back in
+session 1 as the user (not SYSTEM); with auto-install off, the release was
+only announced, then installed when Install was pressed. The download
+folder's ACL was SYSTEM + Administrators only.
+
 **Not verified:** the tray icon *visually*, toast notifications, and the
 right-click menu, because the Windows test box's desktop was in use, so
 nothing captured more than AVSuite's own window. Windows 11 has not been
@@ -354,10 +438,12 @@ published on clamav.net itself.
 cmd/avsuite/         desktop app: tray, real-time protection, dashboard
 cmd/avscan/          scanner CLI and vault manager
 cmd/avsetup/         installer helper: config, services, verification
+cmd/avupdate/        AVSuite Update service: signed self-update
 internal/gui/        dashboard server, protection supervisor, scans; web/ is the front end
 internal/tray/       Win32 notification-area icon (no cgo)
 internal/desktop/    single instance, app window, UAC, folder picker
 internal/events/     activity log shared by every AVSuite process
+internal/update/     release manifest, signature check, download
 internal/clamd/      clamd TCP protocol client (INSTREAM)
 internal/yarascan/   YARA subprocess wrapper
 internal/pescan/     PE static analyser and heuristics
@@ -367,7 +453,8 @@ internal/engine/     orchestrates the detection layers into one verdict
 internal/config/     configuration
 rules/               YARA rules
 installer/           NSIS script
-tools/               icon generator, Wine test shim, Windows GUI test helpers
+tools/               icon generator, Wine test shim, Windows GUI test helpers,
+                     avsign (release key and signing), publish.sh
 ```
 
 ---

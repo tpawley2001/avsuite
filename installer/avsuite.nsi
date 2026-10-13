@@ -14,7 +14,7 @@
 !include "WinMessages.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.3.0"
 !endif
 !ifndef STAGE
   !define STAGE "..\build\stage"
@@ -78,6 +78,7 @@ LangString DESC_Signatures ${LANG_ENGLISH} "Download the ClamAV signature databa
 LangString DESC_Monitor    ${LANG_ENGLISH} "Start AVSuite in the notification area at logon, with real-time protection watching Downloads, Desktop, Documents and Temp."
 LangString DESC_Context    ${LANG_ENGLISH} "Add 'Scan with AVSuite' to the right-click menu for files, folders and drives."
 LangString DESC_Scheduled  ${LANG_ENGLISH} "Run a full scan of your user profile once a week."
+LangString DESC_Updates    ${LANG_ENGLISH} "Install new AVSuite releases automatically. Only releases signed by the AVSuite release key are installed."
 
 ; ------------------------------------------------------------------ init ----
 Function .onInit
@@ -101,6 +102,10 @@ FunctionEnd
 ; see. avscan.exe covers the console monitor that 0.1.x started at logon.
 !macro CloseRunning UN
 Function ${UN}CloseRunning
+  ; The updater service holds avupdate.exe open. When it is the one running
+  ; this installer it has already exited; stopping it again is harmless.
+  nsExec::ExecToLog 'sc stop AVSuiteUpdate'
+  Pop $0
   StrCpy $1 0
   loop:
     FindWindow $0 "${TRAY_CLASS}" ""
@@ -240,6 +245,14 @@ Section -StartMenu
   WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" "$0"
 SectionEnd
 
+Section "Automatic updates" SEC_UPDATES
+  ; Last section, so the new service starts only once every file is in place:
+  ; after an automatic update it is what brings the app back up.
+  DetailPrint "Starting the AVSuite Update service..."
+  nsExec::ExecToLog '"$INSTDIR\avupdate.exe" install'
+  Pop $0
+SectionEnd
+
 Section -Readme
   FileOpen $9 "$INSTDIR\README.txt" w
   FileWrite $9 "AVSuite ${VERSION}$\r$\n"
@@ -273,6 +286,7 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MONITOR}    $(DESC_Monitor)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CONTEXT}    $(DESC_Context)
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SCHEDULED}  $(DESC_Scheduled)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_UPDATES}    $(DESC_Updates)
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ------------------------------------------------------------- uninstall ----
@@ -287,6 +301,10 @@ Section "Uninstall"
 
   DeleteRegValue HKLM "${RUN_KEY}" "AVSuite"
   DeleteRegValue HKCU "${RUN_KEY}" "AVSuiteMonitor"
+
+  DetailPrint "Removing the update service..."
+  nsExec::ExecToLog '"$INSTDIR\avupdate.exe" uninstall'
+  Pop $0
 
   DetailPrint "Removing the ClamAV services..."
   nsExec::ExecToLog '"$INSTDIR\avsetup.exe" uninstall-service'

@@ -337,6 +337,10 @@ function renderOverview() {
   if (prot.state === "off") actions.push(h("button", { class: "btn primary lg", onclick: () => { location.hash = "#settings"; } }, "Open settings"));
   if (s.config.clamav && !eng.clamd_reachable) actions.push(h("button", { class: "btn lg", onclick: repairServices }, "Repair ClamAV service"));
   if (s.config.clamav && s.signatures.known && s.signatures.age_hours > 72 && !s.update.running) actions.push(h("button", { class: "btn lg", onclick: updateDefinitions }, "Update definitions"));
+  const au = s.app_update;
+  if (au && au.available && !au.auto_install && !["downloading", "installing"].includes(au.state)) {
+    actions.push(h("button", { class: "btn lg", onclick: () => appUpdate("install") }, "Install AVSuite " + au.available.version));
+  }
   if (!actions.length || hl.level === "ok") {
     const scanning = s.scan && s.scan.running;
     actions.unshift(h("button", { class: "btn primary lg", disabled: scanning, onclick: () => startScan("quick") }, scanning ? "Scan in progress…" : "Quick scan"));
@@ -754,6 +758,22 @@ async function renderSettings() {
     s.reputation_enabled ? row("abuse.ch Auth-Key", "Required by the MalwareBazaar API. Free from auth.abuse.ch.",
       h("input", { type: "password", value: s.reputation_auth_key, placeholder: "Auth-Key", autocomplete: "off", onchange: (e) => set("reputation_auth_key", e.target.value) })) : null);
 
+  const au = state ? state.app_update : null;
+  const updates = h("div", { class: "card set-group section" }, h("h2", {}, "Updates"),
+    h("div", { class: "set-row" },
+      h("div", { class: "set-label" },
+        h("div", { class: "set-title" }, "AVSuite " + (state ? state.version : "")),
+        h("div", { class: "set-desc" }, appUpdateLine(au))),
+      h("div", { class: "set-control" },
+        au && au.available && !["downloading", "installing"].includes(au.state)
+          ? h("button", { class: "btn primary", onclick: () => appUpdate("install") }, "Install " + au.available.version) : null,
+        h("button", { class: "btn", disabled: !au || au.state === "checking", onclick: () => appUpdate("check") }, "Check now"))),
+    au && au.available && au.available.notes ? h("div", { class: "set-row" },
+      h("div", { class: "set-label" }, h("div", { class: "set-title" }, "What's new in " + au.available.version),
+        h("div", { class: "set-desc" }, au.available.notes))) : null,
+    row("Check for updates automatically", "Every few hours. Every release is checked against the AVSuite signing key before anything is installed.", sw("update_enabled")),
+    s.update_enabled ? row("Install updates automatically", "Installs in the background. AVSuite closes for a few seconds and comes back on its own. When off, you are asked first.", sw("update_auto_install")) : null);
+
   const up = state ? state.update : null;
   const maint = h("div", { class: "card set-group section" }, h("h2", {}, "Maintenance"),
     row("Update virus definitions", "The freshclam service already checks every two hours.",
@@ -771,7 +791,29 @@ async function renderSettings() {
     h("button", { class: "btn", onclick: () => { ui.settings = null; ui.settingsDirty = false; renderSettings(); } }, "Discard"),
     h("button", { class: "btn primary", onclick: saveSettings }, "Save changes")) : null;
 
-  mount(page("Settings", null, null, rt, scanning, engines, maint, bar));
+  mount(page("Settings", null, null, rt, scanning, engines, updates, maint, bar));
+}
+
+function appUpdateLine(au) {
+  if (!au) return "The AVSuite Update service is not running, so updates are not checked. Reinstalling AVSuite sets it up.";
+  const parts = [];
+  if (au.state === "checking") parts.push("Checking for updates…");
+  else if (au.state === "downloading") parts.push(`Downloading ${au.available ? au.available.version : "the update"}…`);
+  else if (au.state === "installing") parts.push("Installing the update. AVSuite will restart in a moment.");
+  else if (au.available) parts.push(`Version ${au.available.version} is available.`);
+  else if (au.last_check) parts.push("Up to date.");
+  else parts.push("Not checked yet.");
+  if (au.last_check) parts.push(`Last checked ${fmt.ago(au.last_check)}.`);
+  if (au.last_error) parts.push("Last check failed: " + au.last_error);
+  return parts.join(" ");
+}
+
+async function appUpdate(action) {
+  try {
+    await api("/api/app-update", { method: "POST", body: { action } });
+    toast(action === "install" ? "Installing the update. AVSuite will restart by itself." : "Checking for updates…");
+    setTimeout(() => { poll().then(() => { if (view === "settings" && !ui.settingsDirty) renderSettings(); }); }, 6500);
+  } catch (e) { fail(e); }
 }
 
 async function saveSettings() {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // Hide is a no-op off Windows.
@@ -66,3 +67,6 @@ func FixedDrives() []string { return []string{"/"} }
 
 // Alert prints to stderr off Windows.
 func Alert(title, text string) { os.Stderr.WriteString(title + ": " + text + "\n") }
+
+// CloseWindowClass has nothing to close off Windows.
+func CloseWindowClass(class string, d time.Duration) bool { return true }

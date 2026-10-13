@@ -21,6 +21,7 @@ import (
 	"avsuite/internal/events"
 	"avsuite/internal/logx"
 	"avsuite/internal/quarantine"
+	"avsuite/internal/update"
 )
 
 //go:embed web
@@ -128,6 +129,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/update", s.handleUpdate)
 	mux.HandleFunc("GET /api/update", s.handleUpdateGet)
 	mux.HandleFunc("POST /api/repair", s.handleRepair)
+	mux.HandleFunc("POST /api/app-update", s.handleAppUpdate)
 	mux.HandleFunc("POST /api/browse", s.handleBrowse)
 	mux.HandleFunc("POST /api/open", s.handleOpen)
 
@@ -243,7 +245,8 @@ type stateResponse struct {
 		Reputation bool `json:"reputation"`
 		AutoQuar   bool `json:"auto_quarantine"`
 	} `json:"config"`
-	DataDir string `json:"data_dir"`
+	DataDir   string         `json:"data_dir"`
+	AppUpdate *update.Status `json:"app_update,omitempty"`
 }
 
 func (s *Server) buildState() stateResponse {
@@ -275,6 +278,9 @@ func (s *Server) buildState() stateResponse {
 		resp.LastScan = &ev
 	}
 	resp.Recent = events.Recent(a.dataDir, 8)
+	if us, ok := update.ReadStatus(a.dataDir); ok {
+		resp.AppUpdate = &us
+	}
 	return resp
 }
 
@@ -584,6 +590,28 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := desktop.OpenFolder(target); err != nil {
 		logx.L().Warn("open folder", "path", target, "err", err)
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleAppUpdate asks the AVSuite Update service to check or install now.
+// The service does the work (and the signature checks); this only drops a
+// request file it polls.
+func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if req.Action != "check" && req.Action != "install" {
+		writeErr(w, 400, errors.New("action must be check or install"))
+		return
+	}
+	if err := update.WriteRequest(s.app.dataDir, req.Action); err != nil {
 		writeErr(w, 500, err)
 		return
 	}

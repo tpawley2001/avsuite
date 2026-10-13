@@ -30,6 +30,8 @@ type Settings struct {
 	HeuristicsThreshold int      `json:"heuristics_threshold"`
 	ReputationEnabled   bool     `json:"reputation_enabled"`
 	ReputationAuthKey   string   `json:"reputation_auth_key"`
+	UpdateEnabled       bool     `json:"update_enabled"`
+	UpdateAutoInstall   bool     `json:"update_auto_install"`
 	ConfigPath          string   `json:"config_path"`
 }
 
@@ -47,6 +49,8 @@ func settingsFrom(c *config.Config, path string) Settings {
 		HeuristicsThreshold: c.Heuristics.ReportThreshold,
 		ReputationEnabled:   c.Reputation.Enabled,
 		ReputationAuthKey:   c.Reputation.AuthKey,
+		UpdateEnabled:       c.Update.Enabled,
+		UpdateAutoInstall:   c.Update.AutoInstall,
 		ConfigPath:          path,
 	}
 }
@@ -123,6 +127,8 @@ func (a *App) applySettings(s Settings) error {
 		c.Heuristics.ReportThreshold = s.HeuristicsThreshold
 		c.Reputation.Enabled = s.ReputationEnabled
 		c.Reputation.AuthKey = strings.TrimSpace(s.ReputationAuthKey)
+		c.Update.Enabled = s.UpdateEnabled
+		c.Update.AutoInstall = s.UpdateAutoInstall
 	}, "Settings changed")
 }
 
