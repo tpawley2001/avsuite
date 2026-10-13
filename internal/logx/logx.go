@@ -108,9 +108,21 @@ func Setup(logDir string, verbose bool) *slog.Logger {
 				}
 			}
 		}
-		logger = slog.New(slog.NewTextHandler(io.MultiWriter(sinks...), &slog.HandlerOptions{Level: level}))
+		logger = slog.New(slog.NewTextHandler(fanout(sinks), &slog.HandlerOptions{Level: level}))
 	})
 	return logger
+}
+
+// fanout writes to every sink and ignores individual failures. io.MultiWriter
+// stops at the first error, and a GUI-subsystem Windows process has no valid
+// stderr, so it would never reach the log file.
+type fanout []io.Writer
+
+func (f fanout) Write(p []byte) (int, error) {
+	for _, w := range f {
+		w.Write(p)
+	}
+	return len(p), nil
 }
 
 // L returns the global logger, initialising a console-only one if needed.

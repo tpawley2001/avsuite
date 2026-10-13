@@ -44,6 +44,8 @@ type Event struct {
 
 // Monitor watches directories and scans files as they appear.
 type Monitor struct {
+	// cfgMu guards cfg and eng, which Reconfigure swaps while running.
+	cfgMu sync.RWMutex
 	cfg   *config.Config
 	eng   *engine.Engine
 	vault *quarantine.Vault
@@ -59,6 +61,27 @@ type Monitor struct {
 
 	// OnEvent, when set, is called for each action taken. It must not block.
 	OnEvent func(Event)
+	// OnReady, when set, is called once every watch is registered. On a big
+	// profile that takes tens of seconds, and nothing is protected before it.
+	OnReady func()
+}
+
+// conf returns the configuration and engine currently in force.
+func (m *Monitor) conf() (*config.Config, *engine.Engine) {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.cfg, m.eng
+}
+
+// Reconfigure swaps in a new configuration and engine without dropping the
+// watches. Registering watches is slow (one per directory), so restarting
+// the monitor for an exclusion or an action change would leave a blind
+// window. The watch paths themselves are not re-read; changing those needs a
+// new Monitor.
+func (m *Monitor) Reconfigure(cfg *config.Config, eng *engine.Engine) {
+	m.cfgMu.Lock()
+	m.cfg, m.eng = cfg, eng
+	m.cfgMu.Unlock()
 }
 
 // New builds a monitor. The engine and vault are shared with the caller so the
@@ -93,7 +116,8 @@ func (m *Monitor) Run(ctx context.Context) error {
 	}
 	defer m.watcher.Close()
 
-	paths := m.cfg.Monitor.WatchPaths
+	cfg, _ := m.conf()
+	paths := cfg.Monitor.WatchPaths
 	if len(paths) == 0 {
 		return errors.New("no watch paths configured")
 	}
@@ -109,11 +133,14 @@ func (m *Monitor) Run(ctx context.Context) error {
 		return errors.New("none of the configured watch paths could be watched")
 	}
 	m.log.Info("real-time protection active",
-		"directories", n, "action", m.cfg.Monitor.Action, "paths", paths)
+		"directories", n, "action", cfg.Monitor.Action, "paths", paths)
+	if m.OnReady != nil {
+		m.OnReady()
+	}
 
 	// The ticker drives the settle logic: paths become eligible for scanning
 	// once they have been quiet for SettleMS.
-	interval := time.Duration(m.cfg.Monitor.SettleMS) * time.Millisecond / 2
+	interval := time.Duration(cfg.Monitor.SettleMS) * time.Millisecond / 2
 	if interval < 100*time.Millisecond {
 		interval = 100 * time.Millisecond
 	}
@@ -143,7 +170,7 @@ func (m *Monitor) Run(ctx context.Context) error {
 
 // handle records an event for later scanning and picks up new directories.
 func (m *Monitor) handle(ev fsnotify.Event) {
-	if m.cfg.IsExcluded(ev.Name) {
+	if cfg, _ := m.conf(); cfg.IsExcluded(ev.Name) {
 		return
 	}
 	// Chmod and Remove events carry no new content.
@@ -186,7 +213,8 @@ func (m *Monitor) mark(path string) {
 
 // drain scans every pending path that has settled.
 func (m *Monitor) drain(ctx context.Context) {
-	settle := time.Duration(m.cfg.Monitor.SettleMS) * time.Millisecond
+	cfg, _ := m.conf()
+	settle := time.Duration(cfg.Monitor.SettleMS) * time.Millisecond
 	now := time.Now()
 
 	var ready []string
@@ -212,7 +240,11 @@ func (m *Monitor) scan(ctx context.Context, path string) {
 	if err != nil || st.IsDir() || !st.Mode().IsRegular() {
 		return
 	}
-	if max := int64(m.cfg.Monitor.MaxFileSizeMB) << 20; max > 0 && st.Size() > max {
+	cfg, eng := m.conf()
+	if cfg.IsExcluded(path) {
+		return // excluded after the change was queued
+	}
+	if max := int64(cfg.Monitor.MaxFileSizeMB) << 20; max > 0 && st.Size() > max {
 		m.log.Debug("skipping large file in real time", "path", path, "size", st.Size())
 		return
 	}
@@ -224,7 +256,7 @@ func (m *Monitor) scan(ctx context.Context, path string) {
 	}
 	defer func() { <-m.sem }()
 
-	res := m.eng.ScanFile(ctx, path)
+	res := eng.ScanFile(ctx, path)
 	if res.Verdict != engine.VerdictMalicious && res.Verdict != engine.VerdictSuspicious {
 		return
 	}
@@ -236,7 +268,7 @@ func (m *Monitor) scan(ctx context.Context, path string) {
 	// Only a named signature or rule hit is quarantined. A heuristic-only
 	// "suspicious" verdict is reported but left alone, because that is the
 	// layer most likely to be wrong.
-	if m.cfg.Monitor.Action == "quarantine" && res.Verdict == engine.VerdictMalicious && len(res.Detections) > 0 {
+	if cfg.Monitor.Action == "quarantine" && res.Verdict == engine.VerdictMalicious && len(res.Detections) > 0 {
 		det := res.Detections[0]
 		entry, err := m.vault.Quarantine(path, det.Name, det.Engine, det.Severity)
 		switch {
@@ -265,7 +297,7 @@ func (m *Monitor) addRecursive(root string) error {
 		if !d.IsDir() {
 			return nil
 		}
-		if m.cfg.IsExcluded(path) {
+		if cfg, _ := m.conf(); cfg.IsExcluded(path) {
 			return filepath.SkipDir
 		}
 		m.mu.Lock()
@@ -305,7 +337,8 @@ func (m *Monitor) PendingCount() int {
 
 // Describe renders a one-line summary of the monitor's configuration.
 func (m *Monitor) Describe() string {
+	cfg, _ := m.conf()
 	return fmt.Sprintf("action=%s settle=%dms max=%dMB paths=%s",
-		m.cfg.Monitor.Action, m.cfg.Monitor.SettleMS, m.cfg.Monitor.MaxFileSizeMB,
-		strings.Join(m.cfg.Monitor.WatchPaths, ", "))
+		cfg.Monitor.Action, cfg.Monitor.SettleMS, cfg.Monitor.MaxFileSizeMB,
+		strings.Join(cfg.Monitor.WatchPaths, ", "))
 }

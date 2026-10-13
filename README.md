@@ -22,6 +22,11 @@ Four detection layers, each of which can be switched off independently:
 Plus real-time protection: watches your user folders and scans files as they
 land.
 
+And a desktop app to drive it all: a shield in the notification area that
+changes colour with your protection status, and a dashboard window for
+scanning, reviewing and restoring quarantined files, pausing protection and
+changing settings. See [The desktop app](#the-desktop-app).
+
 **Quarantine is always reversible.** A detected file is encrypted (AES-256-GCM)
 into the vault and the original is removed — but the vault copy can be restored
 byte-for-byte, and the restore re-verifies the SHA-256 recorded at quarantine
@@ -45,9 +50,9 @@ Read this before trusting it.
   running service. Deliberately not attempted.
 - **Never tested on real Windows.** See "Verification" below for exactly what
   was and was not tested. The first install is a genuine unknown.
-- **No tray icon.** Right-click "Scan with AVSuite" and the Start Menu
-  shortcuts work; there is no tray UI. Untested UI code was judged worse than
-  none.
+- **The dashboard is a local web page.** It opens in a chrome-less Edge (or
+  Chrome) app window rather than a native one. See the desktop app section
+  for why, and for how it is locked down.
 - **YARA rules are a starter set.** 12 rules, tuned against a false-positive
   corpus. They are not a comprehensive rule set.
 
@@ -55,15 +60,95 @@ Read this before trusting it.
 
 ## Install
 
-1. Copy `build/dist/AVSuite-0.1.2-setup.exe` to the Windows machine.
+1. Copy `build/dist/AVSuite-0.2.0-setup.exe` to the Windows machine.
 2. Right-click → Run as administrator (SmartScreen: More info → Run anyway).
 3. Choose components. Leave **Signatures** ticked — without the ~250 MB
    download, ClamAV finds nothing until the first scheduled update.
-4. Reboot is not required. Real-time protection starts at next logon.
+4. Reboot is not required. Leave **Open AVSuite** ticked on the last page and
+   the app starts straight away; after that it starts at every logon.
 
 The installer registers `clamd` and `freshclam` as real Windows services
-(ClamAV's own `--install-service`), installs a weekly scheduled scan, and adds
-Explorer context-menu entries for files, folders and drives.
+(ClamAV's own `--install-service`), starts the desktop app at logon for every
+user (`HKLM\...\Run`), installs a weekly scheduled scan, and adds a
+**Scan with AVSuite** Explorer context-menu entry for files, folders and
+drives.
+
+Upgrading from 0.1.x: run the new installer over the old one. It closes the
+running copy first, replaces the old console monitor (`avscan monitor` in the
+installing user's Run key) with the desktop app, and removes the old console
+Start-menu shortcuts. Settings, quarantine and signatures are kept.
+
+---
+
+## The desktop app
+
+`avsuite.exe` is what most people use. One copy runs per logged-on user. It
+does three jobs:
+
+- **Tray icon.** A shield next to the clock: blue when protected, grey when
+  real-time protection is paused or off, amber when something needs
+  attention (the ClamAV service is down, definitions are over 3 days old),
+  red when threats were found that you have not looked at yet. Right-click
+  for Quick scan, Update definitions, Pause for 1 hour and Exit. Detections
+  and finished scans show a Windows notification; clicking it opens the
+  relevant page.
+- **Real-time protection.** It runs the monitor in-process, so nothing shows a
+  console window any more. If neither ClamAV nor YARA is available (typical
+  for the first seconds after logon, before the service is up) it does not
+  pretend to protect: it reports the problem and retries every 30 seconds.
+  A pause always has an end time (15 minutes, 1 or 4 hours) so protection
+  cannot be left off by accident.
+- **Dashboard.** Overview (am I protected, and the one button that fixes it if
+  not), Scan (quick, full or custom, with live progress, and you choose what
+  to quarantine unless auto-quarantine is on), Quarantine (restore, verify,
+  delete), History (every scan, detection and change, including scheduled
+  and command-line scans) and Settings.
+
+Restoring a file offers to exclude it from future scans, and does so
+*before* restoring: otherwise real-time protection would put a restored
+false positive straight back into quarantine. If something already exists at
+the original path, the file is restored next to it instead of overwriting it.
+
+Launching `avsuite.exe` again (Start menu, or **Scan with AVSuite** in
+Explorer) hands the request to the running copy and exits. Explorer runs the
+context-menu command once per selected file, so scan requests that arrive
+during a scan are queued and run together when it finishes.
+
+```
+avsuite.exe                     open the dashboard (starting AVSuite if needed)
+avsuite.exe --background        start in the tray only (what runs at logon)
+avsuite.exe --scan <path>...    scan paths and show the results
+avsuite.exe --view quarantine   open on a page: overview, scan, quarantine, history, settings
+```
+
+### Why a local web page, and how it is locked down
+
+Every Go GUI toolkit that does more than a message box needs cgo, which would
+end the MinGW-free cross-build from Linux. So the tray icon is written
+directly against Win32 (`Shell_NotifyIcon` and a hidden window), and the
+dashboard is plain HTML/CSS/JS embedded in the exe, served on `127.0.0.1` to
+an Edge `--app` window with its own private browser profile. Nothing is
+loaded from the network.
+
+Loopback alone is not a boundary: any local process, and any web page you
+visit, can send requests to `127.0.0.1`. So:
+
+- The server listens on a random port and generates a fresh 256-bit secret at
+  every start. The window is opened with the secret in the URL, which is
+  swapped for an `HttpOnly`, `SameSite=Strict` cookie and redirected away.
+  Every other request without the secret gets 401.
+- The `Host` header must be exactly `127.0.0.1:<port>`, which defeats DNS
+  rebinding.
+- Requests that change anything must carry an `X-AVSuite` header, which a
+  cross-site form cannot set.
+- A strict Content-Security-Policy allows only the app's own scripts and
+  styles, and the page builds all DOM nodes with `textContent`, never
+  `innerHTML`. That matters because malware picks its own file name, and file
+  names are displayed everywhere.
+
+A second launch finds the running copy through
+`%LOCALAPPDATA%\AVSuite\instance.json` (address and secret, readable only by
+that user).
 
 ---
 
@@ -85,18 +170,24 @@ avscan update-db                 refresh signatures now
 avscan compile-rules             pre-compile the YARA rule set
 ```
 
-Config lives at `C:\ProgramData\AVSuite\config.yaml` and is rewritten on
-upgrade. Data layout:
+`avscan scan` records its result in the shared activity log, so scheduled and
+command-line scans appear in the dashboard's History. Pass `--source` to
+label them (the weekly task uses `--source scheduled`).
+
+Config lives at `C:\ProgramData\AVSuite\config.yaml`. The dashboard's
+Settings page edits it; an upgrade keeps your values. Data layout:
 
 ```
 C:\Program Files\AVSuite\      engine, ClamAV, YARA, rules
-C:\ProgramData\AVSuite\        config.yaml, database, quarantine, logs
+C:\ProgramData\AVSuite\        config.yaml, database, quarantine, logs, events.jsonl
+%LOCALAPPDATA%\AVSuite\        per-user dashboard state (window profile, instance.json)
 ```
 
 ### Switching to report-only
 
 Real-time protection quarantines by default. To only report and never touch a
-file, set in `config.yaml`:
+file, choose **Report only** under Settings → Real-time protection, or set in
+`config.yaml`:
 
 ```yaml
 monitor:
@@ -170,17 +261,85 @@ with `\\?\` for long-path support. Go's `os` package already does this
 internally, and the manual prefix broke child processes and path
 normalisation. Removed.
 
+### 0.2.0: the desktop app
+
+**Verified on real Windows 10** (22H2, installed with the real installer):
+
+- Silent install from scratch completes in under a minute, signatures
+  included; an upgrade over a running copy closes it first and takes ~15s
+- Tray icon registers (`Shell_NotifyIcon` succeeds), the dashboard opens as an
+  Edge app window with the AVSuite icon, and the installer's `WM_CLOSE` to
+  `AVSuiteTrayWindowClass` shuts the app down cleanly
+- Through the API: custom scan → finding → quarantine → verify → restore with
+  exclusion, which the unelevated app writes to `C:\ProgramData\AVSuite\
+  config.yaml`
+- Real-time protection quarantines a file dropped into Downloads, including
+  straight after an exclusion change
+- A second launch with `--scan` hands the scan to the running copy
+- `avscan scan --source scheduled` shows up in the dashboard's History
+
+**Verified on Linux** (the dashboard against a real clamd and YARA, in
+headless Chromium, light and dark): every page, a scan that finds EICAR in a
+file named `invoice<img src=x onerror=alert(1)>.pdf.exe` (rendered as text,
+no script runs), quarantine and restore from the UI, settings round trip,
+pause and resume, a failing definition update, and the API's auth checks
+(no secret → 401, foreign `Host` → 421, missing `X-AVSuite` → 403).
+
+**Not verified:** the tray icon *visually*, toast notifications, and the
+right-click menu, because the Windows test box's desktop was in use, so
+nothing captured more than AVSuite's own window. Windows 11 has not been
+tried.
+
+Bugs this round found:
+
+1. **The installer crashed during the signature download.** freshclam's
+   progress bar is one line redrawn with carriage returns; `nsExec::ExecToLog`
+   took the whole download as a single line and died with an access violation
+   in `nsExec.dll`. The orphaned freshclam then blocked on its full output
+   pipe, which is what looked like "freshclam stalls at 0 bytes" in 0.1.2 (the
+   15-minute timeout only hid it). `avscan update-db` now relays freshclam's
+   output line by line with progress throttled.
+2. **AVSuite detected its own YARA rules as malware.** The rule source
+   contains the strings it searches for, so a full scan flagged
+   `rules\avsuite_basic.yar`, and quarantining it would have disabled YARA.
+   The rules, compiled rules, signature database and vault are now always
+   excluded, whatever `exclude_paths` says.
+3. **The quarantine manifest was not safe across processes.** Each process
+   loaded it once and wrote its own copy back, so a long-running process (the
+   old `avscan monitor`, now the app) would silently drop entries the
+   scheduled scan had added, stranding their blobs with no way to restore
+   them. Every write now re-reads the manifest first.
+4. **Changing a setting left real-time protection blind for ~30s.** Restarting
+   the monitor re-registers one watch per directory (3,400+ on a normal
+   profile). Settings changes are now applied to the running monitor; only a
+   change to the watched folders restarts it, and the status reads
+   "starting" until every watch is in place.
+
 ---
 
 ## Building
 
 ```bash
-./build/build-windows.sh        # -> build/dist/AVSuite-0.1.2-setup.exe
+./build/build-windows.sh        # -> build/dist/AVSuite-0.2.0-setup.exe
 go test ./...                   # unit tests
 ```
 
-Requires Go and `makensis`. The `third_party/` tree holds the official ClamAV
-1.5.4 and YARA 4.5.5 Windows binaries.
+Requires Go, Python 3 (icon generation) and `makensis`. The `third_party/`
+tree holds the official ClamAV 1.5.4 and YARA 4.5.5 Windows binaries. Each
+exe gets its icon, version info and manifest from
+[go-winres](https://github.com/tc-hib/go-winres), which is pure Go and is
+fetched by `go run` on first build.
+
+The dashboard runs on Linux too (without the tray icon), which is how most of
+it is developed and tested:
+
+```bash
+go run ./cmd/avsuite --config /path/to/test-config.yaml
+```
+
+It prints nothing; the dashboard address and secret are in
+`~/.config/avsuite/instance.json`. `tools/wintest/` has the helpers for
+driving the real GUI on a Windows box over SSH.
 
 The ClamAV payload is verified: the release signature checks out against the
 Talos PGP key (`5BADCA2665EF59DCF8A23D8B707F0DB480836771`), and that fingerprint
@@ -192,8 +351,13 @@ published on clamav.net itself.
 ## Layout
 
 ```
+cmd/avsuite/         desktop app: tray, real-time protection, dashboard
 cmd/avscan/          scanner CLI and vault manager
 cmd/avsetup/         installer helper: config, services, verification
+internal/gui/        dashboard server, protection supervisor, scans; web/ is the front end
+internal/tray/       Win32 notification-area icon (no cgo)
+internal/desktop/    single instance, app window, UAC, folder picker
+internal/events/     activity log shared by every AVSuite process
 internal/clamd/      clamd TCP protocol client (INSTREAM)
 internal/yarascan/   YARA subprocess wrapper
 internal/pescan/     PE static analyser and heuristics
@@ -203,7 +367,7 @@ internal/engine/     orchestrates the detection layers into one verdict
 internal/config/     configuration
 rules/               YARA rules
 installer/           NSIS script
-tools/               icon generator, Wine test shim
+tools/               icon generator, Wine test shim, Windows GUI test helpers
 ```
 
 ---

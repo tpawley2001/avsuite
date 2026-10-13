@@ -154,11 +154,9 @@ func (v *Vault) Quarantine(path, detection, engine, severity string) (*Entry, er
 // Restore decrypts an entry to dest, or to its original path when dest is
 // empty. The recorded digest must match or the restore is refused.
 func (v *Vault) Restore(id, dest string) error {
-	v.mu.Lock()
-	e, ok := v.entries[id]
-	v.mu.Unlock()
-	if !ok {
-		return ErrNotFound
+	e, err := v.Get(id)
+	if err != nil {
+		return err
 	}
 	if dest == "" {
 		dest = e.OriginalPath
@@ -211,31 +209,41 @@ func (v *Vault) Restore(id, dest string) error {
 		return err
 	}
 
-	e.Restored = true
-	return v.put(e)
+	return v.mutate(func(m map[string]Entry) error {
+		if cur, ok := m[id]; ok {
+			cur.Restored = true
+			m[id] = cur
+		}
+		return nil
+	})
 }
 
 // Delete permanently removes an entry and its blob.
 func (v *Vault) Delete(id string) error {
-	v.mu.Lock()
-	e, ok := v.entries[id]
-	if ok {
-		delete(v.entries, id)
-	}
-	v.mu.Unlock()
-	if !ok {
-		return ErrNotFound
-	}
-	if err := os.Remove(filepath.Join(v.dir, e.StoredAs)); err != nil && !os.IsNotExist(err) {
+	var stored string
+	err := v.mutate(func(m map[string]Entry) error {
+		e, ok := m[id]
+		if !ok {
+			return ErrNotFound
+		}
+		stored = e.StoredAs
+		delete(m, id)
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	return v.saveManifest()
+	if err := os.Remove(filepath.Join(v.dir, stored)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // List returns every entry, newest first.
 func (v *Vault) List() []Entry {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.reloadLocked()
 	out := make([]Entry, 0, len(v.entries))
 	for _, e := range v.entries {
 		out = append(out, e)
@@ -248,6 +256,7 @@ func (v *Vault) List() []Entry {
 func (v *Vault) Get(id string) (Entry, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.reloadLocked()
 	e, ok := v.entries[id]
 	if !ok {
 		return Entry{}, ErrNotFound
@@ -258,11 +267,9 @@ func (v *Vault) Get(id string) (Entry, error) {
 // Verify re-reads a blob and confirms it still decrypts to the recorded hash.
 // This is how you prove the vault has not silently rotted.
 func (v *Vault) Verify(id string) error {
-	v.mu.Lock()
-	e, ok := v.entries[id]
-	v.mu.Unlock()
-	if !ok {
-		return ErrNotFound
+	e, err := v.Get(id)
+	if err != nil {
+		return err
 	}
 	f, err := os.Open(filepath.Join(v.dir, e.StoredAs))
 	if err != nil {
@@ -284,48 +291,103 @@ func (v *Vault) Verify(id string) error {
 func (v *Vault) manifestPath() string { return filepath.Join(v.dir, "manifest.json") }
 
 func (v *Vault) loadManifest() error {
-	b, err := os.ReadFile(v.manifestPath())
-	if os.IsNotExist(err) {
-		return nil
-	}
+	m, err := v.readManifest()
 	if err != nil {
 		return err
 	}
-	var entries []Entry
-	if err := json.Unmarshal(b, &entries); err != nil {
-		return fmt.Errorf("parsing quarantine manifest: %w", err)
-	}
-	for _, e := range entries {
-		v.entries[e.ID] = e
-	}
+	v.entries = m
 	return nil
 }
 
-func (v *Vault) put(e Entry) error {
-	v.mu.Lock()
-	v.entries[e.ID] = e
-	v.mu.Unlock()
-	return v.saveManifest()
+// readManifest parses the manifest on disk. A missing manifest is an empty
+// vault, not an error.
+func (v *Vault) readManifest() (map[string]Entry, error) {
+	m := map[string]Entry{}
+	b, err := os.ReadFile(v.manifestPath())
+	if os.IsNotExist(err) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []Entry
+	if err := json.Unmarshal(b, &entries); err != nil {
+		return nil, fmt.Errorf("parsing quarantine manifest: %w", err)
+	}
+	for _, e := range entries {
+		m[e.ID] = e
+	}
+	return m, nil
 }
 
-func (v *Vault) saveManifest() error {
+// reloadLocked refreshes the in-memory entries from disk. The manifest is
+// shared by every AVSuite process (the GUI, the scheduled scan, the Explorer
+// context menu), so a long-lived process must not trust what it read at Open.
+// A read failure keeps the last good copy. v.mu must be held.
+func (v *Vault) reloadLocked() {
+	if m, err := v.readManifest(); err == nil {
+		v.entries = m
+	}
+}
+
+func (v *Vault) put(e Entry) error {
+	return v.mutate(func(m map[string]Entry) error {
+		m[e.ID] = e
+		return nil
+	})
+}
+
+// mutate applies fn to the manifest as it is on disk now and writes it back.
+// Re-reading first means an entry another process added since this vault was
+// opened is kept instead of being silently dropped from the manifest, which
+// would strand its blob with no way to restore it.
+func (v *Vault) mutate(fn func(map[string]Entry) error) error {
 	v.mu.Lock()
+	defer v.mu.Unlock()
+	m, err := v.readManifest()
+	if err != nil {
+		return err
+	}
+	if err := fn(m); err != nil {
+		return err
+	}
+	v.entries = m
+	return v.saveManifestLocked()
+}
+
+// saveManifestLocked writes v.entries atomically. v.mu must be held.
+func (v *Vault) saveManifestLocked() error {
 	list := make([]Entry, 0, len(v.entries))
 	for _, e := range v.entries {
 		list = append(list, e)
 	}
-	v.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].QuarantinedAt.Before(list[j].QuarantinedAt) })
 
 	b, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := v.manifestPath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// A unique temp name: two processes saving at once must not write
+	// through the same file and rename a mix of both into place.
+	f, err := os.CreateTemp(v.dir, "manifest-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, v.manifestPath())
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, v.manifestPath()); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // encryptStream writes magic || noncePrefix || chunked AES-256-GCM output and

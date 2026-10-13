@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -22,6 +23,7 @@ import (
 
 	"avsuite/internal/config"
 	"avsuite/internal/engine"
+	"avsuite/internal/events"
 	"avsuite/internal/logx"
 	"avsuite/internal/monitor"
 	"avsuite/internal/paths"
@@ -111,6 +113,7 @@ func cmdScan(args []string) int {
 		verbose    = fs.Bool("verbose", false, "debug logging")
 		concurrent = fs.Int("concurrency", 0, "override worker count")
 		pause      = fs.Bool("pause", false, "wait for Enter before exiting (used by the Explorer context menu)")
+		source     = fs.String("source", "cli", "who started the scan, as shown in the dashboard history (cli, scheduled)")
 	)
 	fs.Parse(args)
 
@@ -170,6 +173,7 @@ func cmdScan(args []string) int {
 			enc.Encode(r)
 			return
 		}
+		recordDetection(r, *source)
 		printFinding(r)
 		if quarantineEnabled && r.Verdict == engine.VerdictMalicious {
 			det := r.Detections[0]
@@ -178,6 +182,8 @@ func cmdScan(args []string) int {
 				fmt.Fprintf(os.Stderr, "  ! quarantine failed: %v\n", qerr)
 			} else {
 				fmt.Printf("  -> quarantined as %s\n", entry.ID)
+				events.Append(paths.DataDir(), events.Event{Kind: events.KindQuarantine, Source: *source,
+					Path: r.Path, Title: "Quarantined " + filepath.Base(r.Path), Detail: entry.ID})
 			}
 		}
 	}
@@ -196,6 +202,7 @@ func cmdScan(args []string) int {
 	} else {
 		printSummary(sum)
 	}
+	recordScan(sum, roots, *source, ctx.Err() != nil)
 	if *pause {
 		fmt.Print("\nPress Enter to close...")
 		bufio.NewReader(os.Stdin).ReadString('\n')
@@ -204,6 +211,52 @@ func cmdScan(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// recordDetection and recordScan write to the activity log the dashboard
+// reads, so a scheduled or context-menu scan shows up in its history.
+func recordDetection(r *engine.FileResult, source string) {
+	names := make([]string, 0, len(r.Detections))
+	for _, d := range r.Detections {
+		names = append(names, d.Name)
+	}
+	title := "Suspicious file " + filepath.Base(r.Path)
+	if r.Verdict == engine.VerdictMalicious {
+		title = "Threat found in " + filepath.Base(r.Path)
+	}
+	events.Append(paths.DataDir(), events.Event{Kind: events.KindDetection, Level: events.LevelAlert,
+		Source: source, Path: r.Path, Title: title, Detail: strings.Join(names, ", ")})
+}
+
+func recordScan(s *engine.Summary, roots []string, source string, cancelled bool) {
+	if s == nil {
+		return
+	}
+	threats := s.Malicious + s.Suspicious
+	title := "Scan finished"
+	if source == "scheduled" {
+		title = "Scheduled scan finished"
+	}
+	if cancelled {
+		title = strings.Replace(title, "finished", "stopped", 1)
+	}
+	level := events.LevelInfo
+	switch {
+	case threats > 0:
+		level = events.LevelAlert
+	case s.Errors > 0:
+		level = events.LevelWarn
+	}
+	detail := fmt.Sprintf("%d files, %d threat", s.FilesScanned, threats)
+	if threats != 1 {
+		detail += "s"
+	}
+	if s.Errors > 0 {
+		detail += fmt.Sprintf(", %d could not be scanned", s.Errors)
+	}
+	events.Append(paths.DataDir(), events.Event{Kind: events.KindScan, Level: level, Source: source,
+		Title: title, Detail: detail, Path: strings.Join(roots, "; "),
+		Files: s.FilesScanned, Threats: threats, Errors: s.Errors, DurationMS: s.DurationMS})
 }
 
 func printFinding(r *engine.FileResult) {
@@ -478,8 +531,29 @@ func cmdUpdateDB(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--datadir="+cfg.ClamAV.DatabaseDir, "--verbose")
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	// freshclam's progress bar redraws one line with carriage returns and no
+	// newline. Passed straight through, a whole download becomes a single
+	// enormous "line", which crashes the installer's nsExec plugin (an access
+	// violation in nsExec.dll). The orphaned freshclam then blocks on its full
+	// output pipe, which looked like a download stalled at 0 bytes. Relay the
+	// output line by line instead, with progress lines throttled.
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "update-db: %v\n", err)
+		return 2
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "update-db: %v\n", err)
+		return 2
+	}
+	relayDone := make(chan struct{})
+	go func() {
+		relayFreshclam(out, os.Stdout)
+		close(relayDone)
+	}()
+	<-relayDone
+	if err := cmd.Wait(); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			fmt.Fprintf(os.Stderr, "update-db: freshclam did not finish within %s; stopped it\n", *timeout)
 		} else {
@@ -498,6 +572,45 @@ func cmdUpdateDB(args []string) int {
 		}
 	}
 	return 0
+}
+
+// relayFreshclam copies freshclam output to w one line at a time, treating a
+// carriage return as a line end, showing at most one progress line every few
+// seconds and capping line length.
+func relayFreshclam(r io.Reader, w io.Writer) {
+	const maxLine = 240
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		for i, b := range data {
+			if b == '\n' || b == '\r' {
+				return i + 1, data[:i], nil
+			}
+		}
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
+	var lastProgress time.Time
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "ETA:") {
+			// Keep the final 100% line: it shows the size that arrived.
+			done := strings.Contains(line, "ETA:    0.0s") || strings.Contains(line, "ETA: 0.0s")
+			if !done && time.Since(lastProgress) < 3*time.Second {
+				continue
+			}
+			lastProgress = time.Now()
+		}
+		if len(line) > maxLine {
+			line = line[:maxLine] + "..."
+		}
+		fmt.Fprintln(w, line)
+	}
 }
 
 func cmdCompileRules(args []string) int {

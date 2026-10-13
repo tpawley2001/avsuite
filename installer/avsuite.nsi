@@ -11,9 +11,10 @@
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 !include "x64.nsh"
+!include "WinMessages.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.1.2"
+  !define VERSION "0.2.0"
 !endif
 !ifndef STAGE
   !define STAGE "..\build\stage"
@@ -23,9 +24,11 @@
 !endif
 
 !define APPNAME       "AVSuite"
-!define PUBLISHER     "AVSuite"
+!define PUBLISHER     "Hillyard Tech"
 !define UNINST_KEY    "Software\Microsoft\Windows\CurrentVersion\Uninstall\AVSuite"
 !define PROGRAMDATA_DIR "$APPDATA\AVSuite"
+!define RUN_KEY       "Software\Microsoft\Windows\CurrentVersion\Run"
+!define TRAY_CLASS    "AVSuiteTrayWindowClass"
 
 Name "${APPNAME} ${VERSION}"
 OutFile "${OUTDIR}/AVSuite-${VERSION}-setup.exe"
@@ -55,7 +58,10 @@ VIAddVersionKey "LegalCopyright"  "${PUBLISHER}"
 !insertmacro MUI_PAGE_INSTFILES
 
 !define MUI_FINISHPAGE_TITLE "AVSuite is installed"
-!define MUI_FINISHPAGE_TEXT "Real-time protection is running alongside Windows Defender.$\r$\n$\r$\nQuarantined files are encrypted and can always be restored with:$\r$\n  avscan quarantine restore <id>$\r$\n$\r$\nNothing is ever deleted automatically."
+!define MUI_FINISHPAGE_TEXT "AVSuite runs in the notification area, next to the clock, and protects your files in real time alongside Windows Defender.$\r$\n$\r$\nOpen it any time from the Start menu or the tray icon. Quarantined files are encrypted and can always be restored. Nothing is ever deleted automatically."
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Open AVSuite"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchAsUser
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\README.txt"
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Show getting-started notes"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
@@ -69,8 +75,8 @@ VIAddVersionKey "LegalCopyright"  "${PUBLISHER}"
 ; ------------------------------------------------------------ components ----
 LangString DESC_Engine     ${LANG_ENGLISH} "Scanner, ClamAV engine and YARA rules (required)."
 LangString DESC_Signatures ${LANG_ENGLISH} "Download the ClamAV signature database now (about 250 MB). Without it, signature scanning finds nothing until the first scheduled update."
-LangString DESC_Monitor    ${LANG_ENGLISH} "Start real-time protection at logon, watching Downloads, Desktop, Documents and Temp."
-LangString DESC_Context    ${LANG_ENGLISH} "Add 'Scan with AVSuite' to the right-click menu for files and folders."
+LangString DESC_Monitor    ${LANG_ENGLISH} "Start AVSuite in the notification area at logon, with real-time protection watching Downloads, Desktop, Documents and Temp."
+LangString DESC_Context    ${LANG_ENGLISH} "Add 'Scan with AVSuite' to the right-click menu for files, folders and drives."
 LangString DESC_Scheduled  ${LANG_ENGLISH} "Run a full scan of your user profile once a week."
 
 ; ------------------------------------------------------------------ init ----
@@ -87,17 +93,45 @@ Function .onInit
     Abort
   ${EndIf}
 
-  ; Refuse to install over a running copy; the binaries would be locked.
-  FindWindow $0 "AVSuiteTrayWindowClass" ""
-  ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "AVSuite is running. Close it from the tray and run setup again." /SD IDOK
-    Abort
-  ${EndIf}
+FunctionEnd
+
+; Close every running copy so its files can be replaced or removed: politely
+; first (WM_CLOSE lets the tray icon remove itself and a scan stop cleanly),
+; then by force for copies in other logon sessions, which FindWindow cannot
+; see. avscan.exe covers the console monitor that 0.1.x started at logon.
+!macro CloseRunning UN
+Function ${UN}CloseRunning
+  StrCpy $1 0
+  loop:
+    FindWindow $0 "${TRAY_CLASS}" ""
+    StrCmp $0 0 gone
+    SendMessage $0 ${WM_CLOSE} 0 0 /TIMEOUT=3000
+    Sleep 500
+    IntOp $1 $1 + 1
+    IntCmp $1 10 gone loop gone
+  gone:
+  nsExec::ExecToLog 'taskkill /F /IM avsuite.exe'
+  Pop $0
+  nsExec::ExecToLog 'taskkill /F /IM avscan.exe'
+  Pop $0
+  Sleep 500
+FunctionEnd
+!macroend
+!insertmacro CloseRunning ""
+!insertmacro CloseRunning "un."
+
+; The installer runs elevated, and anything it starts directly would run
+; elevated too, including the dashboard's browser window. Asking Explorer to
+; open the program starts it as the logged-in user instead.
+Function LaunchAsUser
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\avsuite.exe"'
 FunctionEnd
 
 ; --------------------------------------------------------------- install ----
 Section "Engine" SEC_ENGINE
   SectionIn RO
+  DetailPrint "Closing any running copy of AVSuite..."
+  Call CloseRunning
   SetOutPath "$INSTDIR"
   File /r "${STAGE}/*"
 
@@ -151,36 +185,44 @@ Section "ClamAV services" SEC_SERVICES
 SectionEnd
 
 Section "Real-time protection" SEC_MONITOR
-  DetailPrint "Enabling real-time protection at logon..."
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AVSuiteMonitor" \
-    '"$INSTDIR\avscan.exe" monitor'
+  DetailPrint "Starting AVSuite at logon for every user..."
+  ; Machine-wide, so each user who logs on gets the tray icon and protection
+  ; for their own folders, not only the account that ran setup.
+  WriteRegStr HKLM "${RUN_KEY}" "AVSuite" '"$INSTDIR\avsuite.exe" --background'
 SectionEnd
 
 Section "Explorer context menu" SEC_CONTEXT
+  ; Hands the path to the running AVSuite (or starts it) and shows the scan
+  ; in the dashboard.
   WriteRegStr HKCR "*\shell\AVSuiteScan" "" "Scan with AVSuite"
-  WriteRegStr HKCR "*\shell\AVSuiteScan" "Icon" "$INSTDIR\avscan.exe,0"
-  WriteRegStr HKCR "*\shell\AVSuiteScan\command" "" '"$INSTDIR\avscan.exe" scan --pause "%1"'
+  WriteRegStr HKCR "*\shell\AVSuiteScan" "Icon" "$INSTDIR\avsuite.exe,0"
+  WriteRegStr HKCR "*\shell\AVSuiteScan\command" "" '"$INSTDIR\avsuite.exe" --scan "%1"'
 
   WriteRegStr HKCR "Directory\shell\AVSuiteScan" "" "Scan with AVSuite"
-  WriteRegStr HKCR "Directory\shell\AVSuiteScan" "Icon" "$INSTDIR\avscan.exe,0"
-  WriteRegStr HKCR "Directory\shell\AVSuiteScan\command" "" '"$INSTDIR\avscan.exe" scan --pause "%1"'
+  WriteRegStr HKCR "Directory\shell\AVSuiteScan" "Icon" "$INSTDIR\avsuite.exe,0"
+  WriteRegStr HKCR "Directory\shell\AVSuiteScan\command" "" '"$INSTDIR\avsuite.exe" --scan "%1"'
 
   WriteRegStr HKCR "Drive\shell\AVSuiteScan" "" "Scan with AVSuite"
-  WriteRegStr HKCR "Drive\shell\AVSuiteScan" "Icon" "$INSTDIR\avscan.exe,0"
-  WriteRegStr HKCR "Drive\shell\AVSuiteScan\command" "" '"$INSTDIR\avscan.exe" scan --pause "%1"'
+  WriteRegStr HKCR "Drive\shell\AVSuiteScan" "Icon" "$INSTDIR\avsuite.exe,0"
+  WriteRegStr HKCR "Drive\shell\AVSuiteScan\command" "" '"$INSTDIR\avsuite.exe" --scan "%1"'
 SectionEnd
 
 Section "Weekly scheduled scan" SEC_SCHEDULED
   DetailPrint "Registering the weekly scan task..."
-  nsExec::ExecToLog 'schtasks /Create /F /TN "AVSuite Weekly Scan" /SC WEEKLY /D SUN /ST 20:00 /RL HIGHEST /TR "\"$INSTDIR\avscan.exe\" scan \"%USERPROFILE%\""'
+  nsExec::ExecToLog 'schtasks /Create /F /TN "AVSuite Weekly Scan" /SC WEEKLY /D SUN /ST 20:00 /RL HIGHEST /TR "\"$INSTDIR\avscan.exe\" scan --source scheduled \"%USERPROFILE%\""'
   Pop $0
 SectionEnd
 
 Section -StartMenu
+  ; 0.1.x started a console monitor from the installing user's Run key and
+  ; shipped console shortcuts; the desktop app replaces both.
+  DeleteRegValue HKCU "${RUN_KEY}" "AVSuiteMonitor"
+  Delete "$SMPROGRAMS\AVSuite\AVSuite Scan.lnk"
+  Delete "$SMPROGRAMS\AVSuite\Quarantine.lnk"
+  Delete "$SMPROGRAMS\AVSuite\Update signatures.lnk"
+
   CreateDirectory "$SMPROGRAMS\AVSuite"
-  CreateShortCut "$SMPROGRAMS\AVSuite\AVSuite Scan.lnk" "$INSTDIR\avscan.exe" 'scan --pause "%USERPROFILE%"' "$INSTDIR\avscan.exe" 0
-  CreateShortCut "$SMPROGRAMS\AVSuite\Quarantine.lnk" "$INSTDIR\avscan.exe" "quarantine list" "$INSTDIR\avscan.exe" 0
-  CreateShortCut "$SMPROGRAMS\AVSuite\Update signatures.lnk" "$INSTDIR\avscan.exe" "update-db" "$INSTDIR\avscan.exe" 0
+  CreateShortCut "$SMPROGRAMS\AVSuite\AVSuite.lnk" "$INSTDIR\avsuite.exe" "" "$INSTDIR\avsuite.exe" 0
   CreateShortCut "$SMPROGRAMS\AVSuite\Uninstall AVSuite.lnk" "$INSTDIR\uninstall.exe"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -190,6 +232,7 @@ Section -StartMenu
   WriteRegStr HKLM "${UNINST_KEY}" "Publisher"       "${PUBLISHER}"
   WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon"     '"$INSTDIR\avsuite.exe",0'
   WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -205,7 +248,11 @@ Section -Readme
   FileWrite $9 "does not turn it off. Defender keeps doing real-time protection;$\r$\n"
   FileWrite $9 "AVSuite adds a second opinion, on-demand scanning and its own$\r$\n"
   FileWrite $9 "real-time watcher over your user folders.$\r$\n$\r$\n"
-  FileWrite $9 "Everyday commands (run from an elevated prompt):$\r$\n$\r$\n"
+  FileWrite $9 "Open AVSuite from the Start menu or the shield icon in the$\r$\n"
+  FileWrite $9 "notification area. From there you can scan, review and restore$\r$\n"
+  FileWrite $9 "quarantined files, pause protection and change settings. Right-click$\r$\n"
+  FileWrite $9 "any file or folder and choose 'Scan with AVSuite' to check it.$\r$\n$\r$\n"
+  FileWrite $9 "Command line (avscan.exe, for scripts):$\r$\n$\r$\n"
   FileWrite $9 "  avscan status                 show which engines are live$\r$\n"
   FileWrite $9 "  avscan scan C:\Users          scan a tree$\r$\n"
   FileWrite $9 "  avscan scan --quarantine X    scan and quarantine detections$\r$\n"
@@ -235,11 +282,11 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  ; Stop the watcher first so it cannot quarantine a file mid-uninstall.
-  nsExec::ExecToLog 'taskkill /IM avscan.exe /F'
-  Pop $0
+  ; Stop the app first so it cannot quarantine a file mid-uninstall.
+  Call un.CloseRunning
 
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AVSuiteMonitor"
+  DeleteRegValue HKLM "${RUN_KEY}" "AVSuite"
+  DeleteRegValue HKCU "${RUN_KEY}" "AVSuiteMonitor"
 
   DetailPrint "Removing the ClamAV services..."
   nsExec::ExecToLog '"$INSTDIR\avsetup.exe" uninstall-service'

@@ -51,3 +51,28 @@ func TestIsExcludedSeparatorPurity(t *testing.T) {
 		t.Error("a genuine child of the exclusion did not match")
 	}
 }
+
+func TestOwnDetectionDataIsAlwaysExcluded(t *testing.T) {
+	c := Default()
+	c.Scan.ExcludePaths = nil // even with the user's list emptied
+	c.YARA.RulesDir = `C:\Program Files\AVSuite\rules`
+	c.YARA.CompiledRules = `C:\ProgramData\AVSuite\rules.yarc`
+	c.ClamAV.DatabaseDir = `C:\ProgramData\AVSuite\database`
+	c.Quarantine.Dir = `C:\ProgramData\AVSuite\quarantine`
+	for _, p := range []string{
+		`C:\Program Files\AVSuite\rules\avsuite_basic.yar`,
+		`c:\programdata\avsuite\rules.yarc`,
+		`C:\ProgramData\AVSuite\database\daily.cvd`,
+		`C:\ProgramData\AVSuite\quarantine\123.qtn`,
+	} {
+		if !c.IsExcluded(p) {
+			t.Errorf("%s is scanned", p)
+		}
+	}
+	if c.IsExcluded(`C:\Program Files\AVSuite\rulesets\x.yar`) {
+		t.Error("prefix match leaked past the rules directory")
+	}
+	if c.IsExcluded(`C:\Users\me\Downloads\setup.exe`) {
+		t.Error("an ordinary file is excluded")
+	}
+}

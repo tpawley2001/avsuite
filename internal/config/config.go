@@ -276,7 +276,7 @@ func (c *Config) MaxFileBytes() int64 { return int64(c.Scan.MaxFileSizeMB) << 20
 // C:\data\secretariat.
 func (c *Config) IsExcluded(path string) bool {
 	p := normalisePath(path)
-	for _, ex := range c.Scan.ExcludePaths {
+	for _, ex := range append(c.selfPaths(), c.Scan.ExcludePaths...) {
 		e := normalisePath(ex)
 		if e == "" {
 			continue
@@ -289,6 +289,22 @@ func (c *Config) IsExcluded(path string) bool {
 		}
 	}
 	return false
+}
+
+// selfPaths are AVSuite's own detection data, excluded whatever the user's
+// exclusion list says. The YARA rule sources contain the very strings they
+// look for (ransom-note phrases, download cradles), so scanning them reports
+// the rule file as malware, and quarantining it would disable YARA. The
+// signature database and the encrypted vault are excluded for the same kind
+// of reason.
+func (c *Config) selfPaths() []string {
+	var out []string
+	for _, p := range []string{c.YARA.RulesDir, c.YARA.CompiledRules, c.ClamAV.DatabaseDir, c.Quarantine.Dir} {
+		if strings.TrimSpace(p) != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // normalisePath renders a path in one canonical form for comparison:

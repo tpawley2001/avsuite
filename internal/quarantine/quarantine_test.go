@@ -254,3 +254,48 @@ func TestKeyIsCreatedOnceAndReused(t *testing.T) {
 		t.Error("reopened vault derived a different key")
 	}
 }
+
+// Two processes share one manifest: the GUI holds a vault open for hours
+// while the scheduled scan opens its own. A write from the long-lived one must
+// not drop entries the other added after it opened.
+func TestConcurrentVaultsDoNotDropEachOthersEntries(t *testing.T) {
+	dir := t.TempDir()
+	vaultDir, keyPath := filepath.Join(dir, "vault"), filepath.Join(dir, "key.bin")
+	longLived, err := Open(vaultDir, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(vaultDir, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := other.Quarantine(writeSample(t, []byte("first")), "A", "yara", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := longLived.Quarantine(writeSample(t, []byte("second")), "B", "yara", "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(vaultDir, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(reopened.List()); got != 2 {
+		t.Fatalf("manifest holds %d entries, want 2", got)
+	}
+	if got := len(longLived.List()); got != 2 {
+		t.Errorf("long-lived vault sees %d entries, want 2", got)
+	}
+	if err := longLived.Restore(a.ID, filepath.Join(dir, "restored")); err != nil {
+		t.Errorf("restoring an entry added by another process: %v", err)
+	}
+	if err := other.Delete(b.ID); err != nil {
+		t.Errorf("deleting an entry added by another process: %v", err)
+	}
+	if got := len(reopened.List()); got != 1 {
+		t.Errorf("after delete the manifest holds %d entries, want 1", got)
+	}
+}
