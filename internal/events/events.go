@@ -26,6 +26,9 @@ const (
 	KindUpdate     = "update"     // a signature update ran
 	KindProtection = "protection" // real-time protection changed state
 	KindSettings   = "settings"   // the configuration was changed
+	// KindOpinion is a second opinion (VirusTotal) on an earlier detection.
+	// It is not a detection itself, so it never counts as an unseen threat.
+	KindOpinion = "opinion"
 )
 
 // Levels, from least to most important.

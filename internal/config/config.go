@@ -84,6 +84,21 @@ type Config struct {
 		TimeoutSec int    `yaml:"timeout_seconds"`
 	} `yaml:"reputation"`
 
+	// VirusTotal is a second opinion on files AVSuite has already flagged. It
+	// sends the file's SHA-256 (never the file) and never changes a verdict.
+	VirusTotal struct {
+		Enabled bool   `yaml:"enabled"`
+		APIKey  string `yaml:"api_key"`
+		APIURL  string `yaml:"api_url"`
+		// AutoCheck looks up every file a scan or real-time protection
+		// flags. When false, lookups happen only when the user asks.
+		AutoCheck bool `yaml:"auto_check"`
+		// The free public API allows 4 lookups a minute and 500 a day.
+		PerMinute  int `yaml:"requests_per_minute"`
+		PerDay     int `yaml:"requests_per_day"`
+		TimeoutSec int `yaml:"timeout_seconds"`
+	} `yaml:"virustotal"`
+
 	Logging struct {
 		Dir     string `yaml:"dir"`
 		Verbose bool   `yaml:"verbose"`
@@ -143,6 +158,13 @@ func Default() *Config {
 	c.Reputation.Enabled = false
 	c.Reputation.APIURL = "https://mb-api.abuse.ch/api/v1/"
 	c.Reputation.TimeoutSec = 10
+
+	c.VirusTotal.Enabled = false
+	c.VirusTotal.APIURL = "https://www.virustotal.com/api/v3/"
+	c.VirusTotal.AutoCheck = true
+	c.VirusTotal.PerMinute = 4
+	c.VirusTotal.PerDay = 500
+	c.VirusTotal.TimeoutSec = 20
 
 	c.Logging.Dir = paths.LogDir()
 
@@ -262,6 +284,15 @@ func (c *Config) normalise() {
 	}
 	if c.Update.CheckHours <= 0 {
 		c.Update.CheckHours = 6
+	}
+	if c.VirusTotal.PerMinute <= 0 {
+		c.VirusTotal.PerMinute = 4
+	}
+	if c.VirusTotal.PerDay <= 0 {
+		c.VirusTotal.PerDay = 500
+	}
+	if c.VirusTotal.TimeoutSec <= 0 {
+		c.VirusTotal.TimeoutSec = 20
 	}
 }
 

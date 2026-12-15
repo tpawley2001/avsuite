@@ -15,6 +15,7 @@ import (
 	"avsuite/internal/engine"
 	"avsuite/internal/events"
 	"avsuite/internal/logx"
+	"avsuite/internal/virustotal"
 )
 
 // maxFindings caps how many findings one scan keeps for the dashboard. A scan
@@ -68,6 +69,11 @@ type Finding struct {
 	Quarantined bool               `json:"quarantined,omitempty"`
 	EntryID     string             `json:"entry_id,omitempty"`
 	Error       string             `json:"error,omitempty"`
+
+	// The VirusTotal second opinion, filled in from its cache when the
+	// snapshot is taken, so a finding always shows the latest answer.
+	VirusTotal *virustotal.Report `json:"virustotal,omitempty"`
+	VTPending  bool               `json:"virustotal_pending,omitempty"`
 }
 
 // ScanSnapshot is the dashboard's view of a scan.
@@ -129,6 +135,9 @@ func (s *scanner) snapshot(withFindings bool) *ScanSnapshot {
 		snap.Dropped = j.dropped
 	}
 	j.findingsMu.Unlock()
+	for _, f := range snap.Findings {
+		f.VirusTotal, f.VTPending = s.app.vt.report(f.SHA256)
+	}
 	return snap
 }
 
@@ -224,6 +233,7 @@ func (s *scanner) run(ctx context.Context, j *scanJob, done chan struct{}) {
 			j.dropped++
 		}
 		j.findingsMu.Unlock()
+		s.app.vt.autoCheck(f.SHA256, nil)
 	}
 
 	sum, err := eng.ScanTree(ctx, j.Roots, onResult)

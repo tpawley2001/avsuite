@@ -22,6 +22,7 @@ import (
 	"avsuite/internal/logx"
 	"avsuite/internal/quarantine"
 	"avsuite/internal/update"
+	"avsuite/internal/virustotal"
 )
 
 //go:embed web
@@ -132,6 +133,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/app-update", s.handleAppUpdate)
 	mux.HandleFunc("POST /api/browse", s.handleBrowse)
 	mux.HandleFunc("POST /api/open", s.handleOpen)
+
+	mux.HandleFunc("POST /api/virustotal", s.handleVTLookup)
+	mux.HandleFunc("POST /api/virustotal/test", s.handleVTTest)
+	mux.HandleFunc("POST /api/virustotal/open", s.handleVTOpen)
 
 	return s.guard(mux)
 }
@@ -245,8 +250,9 @@ type stateResponse struct {
 		Reputation bool `json:"reputation"`
 		AutoQuar   bool `json:"auto_quarantine"`
 	} `json:"config"`
-	DataDir   string         `json:"data_dir"`
-	AppUpdate *update.Status `json:"app_update,omitempty"`
+	DataDir    string         `json:"data_dir"`
+	AppUpdate  *update.Status `json:"app_update,omitempty"`
+	VirusTotal VTStatus       `json:"virustotal"`
 }
 
 func (s *Server) buildState() stateResponse {
@@ -263,6 +269,7 @@ func (s *Server) buildState() stateResponse {
 		Update:     a.update.snapshot(false),
 		Unseen:     a.unseenThreats(),
 		DataDir:    a.dataDir,
+		VirusTotal: a.vt.status(),
 	}
 	resp.Config.ClamAV = cfg.ClamAV.Enabled
 	resp.Config.YARA = cfg.YARA.Enabled
@@ -361,8 +368,21 @@ func (s *Server) handleScanQuarantine(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, resp)
 }
 
+// qEntry is a vault entry with its VirusTotal second opinion, if any.
+type qEntry struct {
+	quarantine.Entry
+	VirusTotal *virustotal.Report `json:"virustotal,omitempty"`
+	VTPending  bool               `json:"virustotal_pending,omitempty"`
+}
+
 func (s *Server) handleQuarantineList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"entries": s.app.vault.List()})
+	list := s.app.vault.List()
+	out := make([]qEntry, len(list))
+	for i, e := range list {
+		out[i].Entry = e
+		out[i].VirusTotal, out[i].VTPending = s.app.vt.report(e.SHA256)
+	}
+	writeJSON(w, 200, map[string]any{"entries": out})
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
@@ -612,6 +632,86 @@ func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := update.WriteRequest(s.app.dataDir, req.Action); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------------------------------------------------------- virustotal ----
+
+// vtError maps a lookup failure to an HTTP status the dashboard can explain.
+func vtError(w http.ResponseWriter, err error) {
+	var rl *virustotal.RateLimitError
+	switch {
+	case errors.As(err, &rl):
+		w.Header().Set("Retry-After", strconv.Itoa(int(rl.RetryAfter.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, err)
+	case errors.Is(err, virustotal.ErrDailyQuota):
+		writeErr(w, http.StatusTooManyRequests, errors.New("today's 500 free VirusTotal lookups are used up; they reset at midnight UTC"))
+	case errors.Is(err, errVTOff):
+		writeErr(w, http.StatusConflict, err)
+	case errors.Is(err, virustotal.ErrBadHash):
+		writeErr(w, http.StatusBadRequest, err)
+	case errors.Is(err, virustotal.ErrBadKey), errors.Is(err, virustotal.ErrNoKey):
+		writeErr(w, http.StatusUnprocessableEntity, err)
+	case errors.Is(err, context.DeadlineExceeded):
+		writeErr(w, http.StatusGatewayTimeout, errors.New("VirusTotal did not answer in time; try again shortly"))
+	default:
+		writeErr(w, http.StatusBadGateway, err)
+	}
+}
+
+// handleVTLookup checks one hash now. Only the hash leaves the PC.
+func (s *Server) handleVTLookup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	rep, err := s.app.vt.lookupNow(r.Context(), req.SHA256)
+	if err != nil {
+		vtError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"report": rep, "summary": rep.Summary(), "virustotal": s.app.vt.status()})
+}
+
+// handleVTTest checks an API key, typed but not yet saved, against the EICAR
+// test file's hash.
+func (s *Server) handleVTTest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	rep, err := s.app.vt.testKey(r.Context(), strings.TrimSpace(req.APIKey))
+	if err != nil {
+		vtError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "summary": rep.Summary()})
+}
+
+// handleVTOpen opens a hash's VirusTotal page in the default browser. Only a
+// validated hash is accepted, so this cannot be used to open arbitrary URLs.
+func (s *Server) handleVTOpen(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if !virustotal.ValidHash(req.SHA256) {
+		writeErr(w, 400, virustotal.ErrBadHash)
+		return
+	}
+	if err := desktop.OpenURL(virustotal.GUILink(req.SHA256)); err != nil {
 		writeErr(w, 500, err)
 		return
 	}

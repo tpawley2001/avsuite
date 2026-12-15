@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,10 +25,12 @@ import (
 	"avsuite/internal/config"
 	"avsuite/internal/engine"
 	"avsuite/internal/events"
+	"avsuite/internal/hashutil"
 	"avsuite/internal/logx"
 	"avsuite/internal/monitor"
 	"avsuite/internal/paths"
 	"avsuite/internal/quarantine"
+	"avsuite/internal/virustotal"
 )
 
 // version is stamped at build time via -ldflags "-X main.version=...".
@@ -55,6 +58,8 @@ func main() {
 		os.Exit(cmdCompileRules(os.Args[2:]))
 	case "config":
 		os.Exit(cmdConfig(os.Args[2:]))
+	case "vt":
+		os.Exit(cmdVT(os.Args[2:]))
 	case "version", "-v", "--version":
 		fmt.Printf("avscan %s\n", version)
 	case "help", "-h", "--help":
@@ -80,6 +85,7 @@ Usage:
   avscan update-db                  refresh the ClamAV signature database
   avscan compile-rules              pre-compile the YARA rule set
   avscan config                     print the active configuration path
+  avscan vt <file|sha256>...        VirusTotal second opinion (sends the hash only)
   avscan version
 
 Exit codes: 0 clean, 1 threat found, 2 error
@@ -661,4 +667,69 @@ func nonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// cmdVT asks VirusTotal about files or hashes. Only SHA-256 hashes are sent;
+// a file argument is hashed locally. It shares the dashboard's cache and
+// daily count, and waits out the per-minute limit rather than failing.
+// Exit code 1 means VirusTotal's engines broadly agree a file is malicious.
+func cmdVT(args []string) int {
+	fs := flag.NewFlagSet("vt", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config file")
+	asJSON := fs.Bool("json", false, "print each report as JSON")
+	fresh := fs.Bool("fresh", false, "ignore cached answers")
+	fs.Parse(args)
+	if fs.NArg() == 0 {
+		fmt.Fprintln(os.Stderr, "vt: give at least one file or SHA-256")
+		return 2
+	}
+	cfg, err := loadConfig(*cfgPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vt: %v\n", err)
+		return 2
+	}
+	if cfg.VirusTotal.APIKey == "" {
+		fmt.Fprintln(os.Stderr, "vt: no API key. Add one under Settings > Detection engines, or set virustotal.api_key in "+nonEmpty(*cfgPath, paths.ConfigFile()))
+		return 2
+	}
+	vc := cfg.VirusTotal
+	client := virustotal.New(virustotal.Options{
+		APIKey: vc.APIKey, BaseURL: vc.APIURL, PerMinute: vc.PerMinute, PerDay: vc.PerDay,
+		Timeout:   time.Duration(vc.TimeoutSec) * time.Second,
+		CachePath: filepath.Join(filepath.Dir(nonEmpty(*cfgPath, paths.ConfigFile())), "virustotal.json"),
+	})
+	ctx, cancel := ctxWithSignals()
+	defer cancel()
+
+	code := 0
+	for _, arg := range fs.Args() {
+		sha, label := strings.ToLower(arg), arg
+		if !virustotal.ValidHash(sha) {
+			sums, _, err := hashutil.File(arg, 0)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "vt: %s: %v\n", arg, err)
+				code = 2
+				continue
+			}
+			sha = sums.SHA256
+		}
+		r, err := client.Lookup(ctx, sha, virustotal.LookupOptions{Wait: true, Fresh: *fresh})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "vt: %s: %v\n", label, err)
+			code = 2
+			if errors.Is(err, virustotal.ErrBadKey) || errors.Is(err, virustotal.ErrDailyQuota) || ctx.Err() != nil {
+				return code
+			}
+			continue
+		}
+		if *asJSON {
+			json.NewEncoder(os.Stdout).Encode(r)
+		} else {
+			fmt.Printf("%s  %s\n  %s\n  %s\n", r.Assessment, label, r.Summary(), virustotal.GUILink(sha))
+		}
+		if r.Assessment == virustotal.AssessMalicious && code == 0 {
+			code = 1
+		}
+	}
+	return code
 }

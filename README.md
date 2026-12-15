@@ -19,6 +19,9 @@ Four detection layers, each of which can be switched off independently:
 | PE heuristics (built in) | Packed/encrypted executables, process injection imports, forged timestamps, WX sections, overlays | Very fast (pure Go, no dependencies) |
 | Hash reputation | Known-bad SHA-256 via abuse.ch MalwareBazaar | Opt-in, off by default (discloses hashes) |
 
+Plus an optional **VirusTotal second opinion** on files AVSuite has already
+flagged: see [VirusTotal second opinion](#virustotal-second-opinion).
+
 Plus real-time protection: watches your user folders and scans files as they
 land.
 
@@ -42,7 +45,7 @@ Read this before trusting it.
   needs an EV code-signing certificate (roughly $300+/yr) plus Microsoft's
   attestation signing.
 - **Not an ESET replacement.** No kernel-mode file filter driver, no behavioural
-  sandbox, no exploit mitigation, no cloud reputation beyond a hash lookup. It
+  sandbox, no exploit mitigation, no cloud reputation beyond hash lookups. It
   will be well behind a commercial suite on zero-days. Its realistic value is
   catching known malware and commodity junk, as a second opinion to Defender.
 - **Runs alongside Defender, does not disable it.** Registering as a real
@@ -257,6 +260,8 @@ avscan quarantine restore <id>   put a file back, byte for byte
 avscan quarantine verify <id>    prove a vault blob is intact
 avscan update-db                 refresh signatures now
 avscan compile-rules             pre-compile the YARA rule set
+avscan vt <file|sha256>...       VirusTotal second opinion (hash only; exit 1 if
+                                 5+ engines call it malicious)
 ```
 
 `avscan scan` records its result in the shared activity log, so scheduled and
@@ -270,6 +275,47 @@ Settings page edits it; an upgrade keeps your values. Data layout:
 C:\Program Files\AVSuite\      engine, ClamAV, YARA, rules
 C:\ProgramData\AVSuite\        config.yaml, database, quarantine, logs, events.jsonl
 %LOCALAPPDATA%\AVSuite\        per-user dashboard state (window profile, instance.json)
+```
+
+### VirusTotal second opinion
+
+VirusTotal cannot supply definitions: it has no downloadable signature feed,
+only a per-file lookup. So AVSuite uses it as a **second opinion on files it
+has already flagged**, not as a detection layer. It is off by default.
+
+- Turn it on under **Settings → Detection engines** and paste a VirusTotal API
+  key (free with a VirusTotal account; **Test** checks it against the EICAR
+  test file's hash).
+- **Only the SHA-256 is sent, never the file.** Uploading a file would share
+  it with every VirusTotal subscriber.
+- **It never changes a verdict.** A Threat stays a Threat, a Suspicious file
+  stays Suspicious; you get the extra information and decide. It is most
+  useful on heuristic-only "Suspicious" hits: *0 of 71 engines flag it* on a
+  well-known file is a strong hint of a false positive.
+- With **Check flagged files automatically** on (the default once enabled),
+  every threat or suspicious file a scan or real-time protection finds is
+  looked up in the background. Otherwise use **Check on VirusTotal** on a
+  scan result or a quarantined file. Real-time detections get their answer
+  recorded in History.
+- Results read as *malicious* (5 or more engines), *few engines* (1–4, often
+  false positives), *clean* or *not seen* (nobody has submitted the file,
+  common for things you built yourself, and no evidence either way).
+  **VirusTotal ↗** opens the file's page in your browser.
+- The free API allows **4 lookups a minute and 500 a day**, for personal,
+  non-commercial use. AVSuite paces itself to that (one background lookup at a
+  time, waiting rather than failing, backing off if VirusTotal says to slow
+  down), caches answers in `C:\ProgramData\AVSuite\virustotal.json` (a day for
+  known files, 6 hours for unseen ones), and remembers how much of the day's
+  allowance is spent across restarts. The count resets at midnight UTC, as
+  VirusTotal's does. With a paid key, raise the limits in `config.yaml`:
+
+```yaml
+virustotal:
+  enabled: true
+  api_key: <your key>
+  auto_check: true
+  requests_per_minute: 4
+  requests_per_day: 500
 ```
 
 ### Switching to report-only

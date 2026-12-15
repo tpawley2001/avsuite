@@ -187,6 +187,7 @@ async function poll() {
     renderChrome();
     if (view === "overview") renderOverview();
     if (view === "scan") await refreshScan();
+    if (view === "quarantine" && ui.qPending) renderQuarantine(true);
   } catch (e) {
     if (e.message === "session expired") return;
     document.getElementById("brand-status").textContent = "Not responding";
@@ -417,7 +418,10 @@ function renderOverview() {
     engineRow("Executable heuristics", s.config.heuristics, ["ok", "On"],
       "Flags packed, injected or tampered Windows programs."),
     engineRow("Hash reputation", s.config.reputation, ["ok", "On"],
-      s.config.reputation ? "File hashes are checked against MalwareBazaar." : "Off by default: it sends file hashes to abuse.ch."));
+      s.config.reputation ? "File hashes are checked against MalwareBazaar." : "Off by default: it sends file hashes to abuse.ch."),
+    engineRow("VirusTotal second opinion", s.virustotal && s.virustotal.enabled,
+      s.virustotal && s.virustotal.last_error ? ["bad", "Problem"] : ["ok", "On"], vtOverviewSub(s.virustotal),
+      !(s.virustotal && s.virustotal.enabled) ? h("button", { class: "btn sm", onclick: () => { location.hash = "#settings"; } }, "Set up") : null));
 
   const feed = s.recent && s.recent.length
     ? h("div", { class: "card feed" }, s.recent.map(feedItem))
@@ -448,7 +452,7 @@ function engineRow(name, enabled, [cls, label], sub, action) {
     h("span", { class: "pill " + (enabled ? (cls === "ok" ? "ok" : "bad") : "") }, enabled ? label : "Off"));
 }
 
-const kindIcon = { scan: "i-scan", detection: "g-alert", quarantine: "i-vault", restore: "i-vault", delete: "i-vault", update: "i-clock", protection: "i-home", settings: "i-gear" };
+const kindIcon = { scan: "i-scan", detection: "g-alert", quarantine: "i-vault", restore: "i-vault", delete: "i-vault", update: "i-clock", protection: "i-home", settings: "i-gear", opinion: "i-scan" };
 
 function feedItem(ev) {
   let cls = ev.level === "alert" ? "alert" : ev.level === "warn" ? "warn" : "info";
@@ -579,7 +583,8 @@ function findingsTable(sc) {
     h("td", {}, h("div", { class: "file-name" }, baseName(f.path)), h("div", { class: "file-path" }, dirName(f.path)),
       f.error ? h("div", { class: "det-engine" }, "⚠ " + f.error) : null),
     h("td", { class: "det" }, (f.detections || []).map((d) => h("div", {}, d.name, " ", h("span", { class: "det-engine" }, d.engine))),
-      (f.detections || []).filter((d) => d.detail).slice(0, 1).map((d) => h("div", { class: "det-engine" }, d.detail))),
+      (f.detections || []).filter((d) => d.detail).slice(0, 1).map((d) => h("div", { class: "det-engine" }, d.detail)),
+      vtLine(f.sha256, f.virustotal, f.virustotal_pending, refreshScan)),
     h("td", { class: "actions-cell" }, h("div", { class: "actions" },
       f.quarantined ? h("span", { class: "pill ok" }, "Quarantined")
         : [h("button", { class: "btn sm", onclick: () => openFolder("path", f.path) }, "Show"),
@@ -604,12 +609,85 @@ async function quarantineFinding(path) {
   } catch (e) { fail(e); }
 }
 
+/* ---------------------------------------------------------- virustotal -- */
+
+// vtLine is the VirusTotal second opinion for one file: the answer if there
+// is one, a "Check" button if the feature is on, nothing if it is off.
+function vtLine(sha, rep, pending, refresh) {
+  if (!sha) return null;
+  const vt = state && state.virustotal;
+  const link = h("a", { href: "#", class: "vt-link", title: "Open this file's VirusTotal page in your browser",
+    onclick: (ev) => { ev.preventDefault(); vtOpen(sha); } }, "VirusTotal ↗");
+  if (rep) {
+    const pill = {
+      malicious: ["bad", "VirusTotal: malicious"],
+      few: ["warn", "VirusTotal: few engines"],
+      clean: ["ok", "VirusTotal: clean"],
+      unknown: ["", "VirusTotal: not seen"],
+    }[rep.assessment] || ["", "VirusTotal"];
+    let text;
+    if (!rep.found) text = "No one has submitted this file to VirusTotal.";
+    else {
+      text = `${rep.malicious} of ${rep.engines} engines flag it`;
+      if (rep.malicious === 0 && rep.suspicious) text += `, ${rep.suspicious} call it suspicious`;
+      if (rep.label && rep.malicious) text += ` · ${rep.label}`;
+    }
+    return h("div", { class: "vt", title: "Checked " + new Date(rep.checked_at).toLocaleString() },
+      h("span", { class: "pill " + pill[0] }, pill[1]), h("span", { class: "vt-text" }, text), link);
+  }
+  if (pending) return h("div", { class: "vt muted" }, h("span", { class: "spin" }), "Asking VirusTotal…");
+  if (vt && vt.enabled) {
+    return h("div", { class: "vt" },
+      h("button", { class: "btn sm ghost", onclick: (ev) => vtCheck(sha, ev.currentTarget, refresh) }, "Check on VirusTotal"));
+  }
+  return null;
+}
+
+async function vtCheck(sha, btn, refresh) {
+  btn.disabled = true;
+  btn.replaceChildren(h("span", { class: "spin" }), "Checking…");
+  try {
+    const r = await api("/api/virustotal", { method: "POST", body: { sha256: sha } });
+    toast("VirusTotal: " + r.summary);
+  } catch (e) { fail(e); }
+  if (refresh) refresh();
+}
+
+async function vtOpen(sha) {
+  try { await api("/api/virustotal/open", { method: "POST", body: { sha256: sha } }); } catch (e) { fail(e); }
+}
+
+async function vtTestKey(key, btn) {
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.replaceChildren(h("span", { class: "spin" }), "Testing…");
+  try {
+    const r = await api("/api/virustotal/test", { method: "POST", body: { api_key: key } });
+    toast("Key works. Test file: " + r.summary);
+  } catch (e) { fail(e); }
+  btn.disabled = false;
+  btn.textContent = label;
+}
+
+function vtOverviewSub(vt) {
+  if (!vt) return "";
+  if (!vt.enabled) return "Off: a second opinion from about 70 engines on files AVSuite flags. Needs a free API key.";
+  if (vt.last_error) return vt.last_error;
+  const u = vt.usage || {};
+  let s = (vt.auto_check ? "Flagged files are checked automatically." : "Checked when you ask.") +
+    ` ${u.used_today || 0} of ${u.daily_limit || 500} lookups used today.`;
+  if (vt.pending) s += ` ${vt.pending} waiting.`;
+  return s;
+}
+
 /* ---------------------------------------------------------- quarantine -- */
 
-async function renderQuarantine() {
-  mount(page("Quarantine", "Loading…"));
+async function renderQuarantine(quiet) {
+  if (!quiet) mount(page("Quarantine", "Loading…"));
   let entries;
   try { entries = (await api("/api/quarantine")).entries || []; } catch (e) { fail(e); return; }
+  if (view !== "quarantine") return;
+  ui.qPending = entries.some((e) => e.virustotal_pending);
   const active = entries.filter((e) => !e.restored);
   const restored = entries.filter((e) => e.restored);
 
@@ -630,7 +708,8 @@ function qRow(e) {
   return h("tr", {},
     h("td", {}, h("div", { class: "file-name" }, baseName(e.original_path)), h("div", { class: "file-path" }, dirName(e.original_path)),
       h("div", { class: "det-engine" }, fmt.bytes(e.size), " · ", h("span", { class: "mono", title: "SHA-256 " + e.sha256 }, (e.sha256 || "").slice(0, 16) + "…"))),
-    h("td", { class: "det" }, h("div", {}, e.detection), h("div", { class: "det-engine" }, e.engine + (e.severity ? " · " + e.severity : ""))),
+    h("td", { class: "det" }, h("div", {}, e.detection), h("div", { class: "det-engine" }, e.engine + (e.severity ? " · " + e.severity : "")),
+      vtLine(e.sha256, e.virustotal, e.virustotal_pending, () => renderQuarantine(true))),
     h("td", { title: new Date(e.quarantined_at).toLocaleString() }, fmt.when(e.quarantined_at)),
     h("td", { class: "actions-cell" }, h("div", { class: "actions" },
       e.restored ? h("span", { class: "pill" }, "Restored") : h("button", { class: "btn sm", onclick: () => restoreEntry(e) }, "Restore"),
@@ -694,7 +773,7 @@ async function renderHistory() {
 
   const filters = {
     all: () => true,
-    threats: (e) => e.kind === "detection" || e.kind === "quarantine" || e.kind === "restore" || e.kind === "delete",
+    threats: (e) => e.kind === "detection" || e.kind === "opinion" || e.kind === "quarantine" || e.kind === "restore" || e.kind === "delete",
     scans: (e) => e.kind === "scan",
     updates: (e) => e.kind === "update",
     changes: (e) => e.kind === "settings" || e.kind === "protection",
@@ -756,7 +835,13 @@ async function renderSettings() {
         h("span", { class: "mono" }, String(s.heuristics_threshold)))) : null,
     row("Hash reputation (MalwareBazaar)", "Looks up each file’s SHA-256 at abuse.ch. This discloses the hashes of your files to a third party.", sw("reputation_enabled")),
     s.reputation_enabled ? row("abuse.ch Auth-Key", "Required by the MalwareBazaar API. Free from auth.abuse.ch.",
-      h("input", { type: "password", value: s.reputation_auth_key, placeholder: "Auth-Key", autocomplete: "off", onchange: (e) => set("reputation_auth_key", e.target.value) })) : null);
+      h("input", { type: "password", value: s.reputation_auth_key, placeholder: "Auth-Key", autocomplete: "off", onchange: (e) => set("reputation_auth_key", e.target.value) })) : null,
+    row("VirusTotal second opinion", "Asks VirusTotal how about 70 other engines see the files AVSuite flags. Only the file's SHA-256 is sent, never the file, and VirusTotal's answer never changes AVSuite's verdict.", sw("virustotal_enabled")),
+    s.virustotal_enabled ? row("VirusTotal API key", "Free with a VirusTotal account (Profile → API key). The free key allows 4 lookups a minute and 500 a day, for personal use.",
+      h("span", { class: "set-control" },
+        h("input", { type: "password", value: s.virustotal_api_key, placeholder: "API key", autocomplete: "off", onchange: (e) => set("virustotal_api_key", e.target.value) }),
+        h("button", { class: "btn", disabled: !s.virustotal_api_key, onclick: (ev) => vtTestKey(s.virustotal_api_key, ev.currentTarget) }, "Test"))) : null,
+    s.virustotal_enabled ? row("Check flagged files automatically", "Every threat or suspicious file a scan or real-time protection finds is looked up in the background. When off, use the “Check on VirusTotal” button.", sw("virustotal_auto_check")) : null);
 
   const au = state ? state.app_update : null;
   const updates = h("div", { class: "card set-group section" }, h("h2", {}, "Updates"),

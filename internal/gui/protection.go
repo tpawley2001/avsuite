@@ -293,6 +293,7 @@ func (p *protection) onEvent(ev monitor.Event) {
 		}
 	}
 	p.app.record(e)
+	p.app.vt.autoCheck(r.Sums.SHA256, p.app.realtimeSecondOpinion(r.Path))
 	if ev.Quarantined {
 		p.app.record(events.Event{Kind: events.KindQuarantine, Source: "realtime", Path: r.Path,
 			Title: "Quarantined " + baseName(r.Path), Detail: ev.EntryID})

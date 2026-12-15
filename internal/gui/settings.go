@@ -30,6 +30,9 @@ type Settings struct {
 	HeuristicsThreshold int      `json:"heuristics_threshold"`
 	ReputationEnabled   bool     `json:"reputation_enabled"`
 	ReputationAuthKey   string   `json:"reputation_auth_key"`
+	VirusTotalEnabled   bool     `json:"virustotal_enabled"`
+	VirusTotalAPIKey    string   `json:"virustotal_api_key"`
+	VirusTotalAutoCheck bool     `json:"virustotal_auto_check"`
 	UpdateEnabled       bool     `json:"update_enabled"`
 	UpdateAutoInstall   bool     `json:"update_auto_install"`
 	ConfigPath          string   `json:"config_path"`
@@ -49,6 +52,9 @@ func settingsFrom(c *config.Config, path string) Settings {
 		HeuristicsThreshold: c.Heuristics.ReportThreshold,
 		ReputationEnabled:   c.Reputation.Enabled,
 		ReputationAuthKey:   c.Reputation.AuthKey,
+		VirusTotalEnabled:   c.VirusTotal.Enabled,
+		VirusTotalAPIKey:    c.VirusTotal.APIKey,
+		VirusTotalAutoCheck: c.VirusTotal.AutoCheck,
 		UpdateEnabled:       c.Update.Enabled,
 		UpdateAutoInstall:   c.Update.AutoInstall,
 		ConfigPath:          path,
@@ -89,6 +95,9 @@ func (s Settings) validate() error {
 	if s.HeuristicsThreshold < 1 || s.HeuristicsThreshold > 100 {
 		return errors.New("heuristic threshold must be between 1 and 100")
 	}
+	if s.VirusTotalEnabled && strings.TrimSpace(s.VirusTotalAPIKey) == "" {
+		return errors.New("VirusTotal lookups need an API key (free with a VirusTotal account)")
+	}
 	if !s.ClamAVEnabled && !s.YaraEnabled && !s.HeuristicsEnabled {
 		return errors.New("at least one detection engine must stay on")
 	}
@@ -127,6 +136,9 @@ func (a *App) applySettings(s Settings) error {
 		c.Heuristics.ReportThreshold = s.HeuristicsThreshold
 		c.Reputation.Enabled = s.ReputationEnabled
 		c.Reputation.AuthKey = strings.TrimSpace(s.ReputationAuthKey)
+		c.VirusTotal.Enabled = s.VirusTotalEnabled
+		c.VirusTotal.APIKey = strings.TrimSpace(s.VirusTotalAPIKey)
+		c.VirusTotal.AutoCheck = s.VirusTotalAutoCheck
 		c.Update.Enabled = s.UpdateEnabled
 		c.Update.AutoInstall = s.UpdateAutoInstall
 	}, "Settings changed")
@@ -161,6 +173,7 @@ func (a *App) updateConfig(fn func(*config.Config), title string) error {
 	a.mu.Unlock()
 	a.invalidateStatus()
 	a.prot.apply(next, eng)
+	a.vt.configure(next)
 	a.record(events.Event{Kind: events.KindSettings, Source: "gui", Title: title})
 	return nil
 }

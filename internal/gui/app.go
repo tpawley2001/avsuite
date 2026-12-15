@@ -45,6 +45,7 @@ type App struct {
 	prot   *protection
 	scans  *scanner
 	update *updater
+	vt     *vtService
 
 	statusMu   sync.Mutex
 	status     engine.BackendStatus
@@ -102,6 +103,7 @@ func New(opts Options) (*App, error) {
 	a.prot = newProtection(a)
 	a.scans = &scanner{app: a}
 	a.update = &updater{app: a}
+	a.vt = newVTService(a, cfg)
 	return a, nil
 }
 
@@ -109,6 +111,7 @@ func New(opts Options) (*App, error) {
 func (a *App) Start(ctx context.Context) {
 	go a.prot.loop(ctx)
 	go a.watchSignatures(ctx)
+	go a.vt.loop(ctx)
 }
 
 // current returns the active configuration and engine. The configuration is
